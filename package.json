@@ -1,7 +1,11 @@
 {
-  "name": "fy-cli",
+  "name": "@haji-mi/fy-ai-cli",
   "version": "0.2.0",
   "description": "会话式 AI 翻译命令行工具，由 NVIDIA Build / NIM 驱动",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
   "keywords": [
     "translate",
     "translation",
@@ -26,6 +30,7 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
+    "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -78,10 +78,12 @@ async function main() {
   await writeFile(path.join(installDir, 'package.json'), JSON.stringify({ name: 'smoke-install', private: true }, null, 2));
   await run('npm', ['install', tarballPath, '--no-audit', '--no-fund', '--silent'], { cwd: installDir });
 
-  const installedPkg = JSON.parse(await readFile(path.join(installDir, 'node_modules', 'fy-cli', 'package.json'), 'utf8'));
+  const rootPkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+  const installedDir = path.join(installDir, 'node_modules', ...rootPkg.name.split('/'));
+  const installedPkg = JSON.parse(await readFile(path.join(installedDir, 'package.json'), 'utf8'));
   const binRelative = installedPkg.bin?.fy;
   if (!binRelative) throw new Error('安装后的 package.json 缺少 bin.fy');
-  const binPath = path.join(installDir, 'node_modules', 'fy-cli', binRelative);
+  const binPath = path.join(installedDir, binRelative);
   if (!existsSync(binPath)) throw new Error(`bin 入口不存在：${binPath}`);
   const shebang = (await readFile(binPath, 'utf8')).split('\n')[0];
   if (!shebang.startsWith('#!')) throw new Error(`bin 入口缺少 shebang：${shebang}`);

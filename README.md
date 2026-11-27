@@ -6,8 +6,10 @@
 
 ## 安装
 
+需要先安装 [Git](https://git-scm.com/downloads)，然后运行：
+
 ```bash
-npm install -g fy-cli
+npm install -g github:haji-mi/fy-cli
 ```
 
 要求 Node.js >= 20.11（推荐 Node 24）。
@@ -249,7 +251,7 @@ FY_LIVE_TEST=1 NVIDIA_API_KEY=nvapi-... npm test
 
 - **阶段一 · 薄 MVP：已完成**（REPL、自然语言翻译、多轮修订、首次引导、动态模型选择与探测、配置缓存、`-p`、重试与测试）。
 - **阶段二 · 实用 V1：已完成**（`@文件`、长文本切分、Markdown/代码/HTML/占位符保护、术语表、文体预设、分片并发、断点续跑、二次审校与质量报告）。
-- **阶段三 · 发布硬化：部分完成**（打包与安装冒烟已验证；三系统 CI 与 npm 发布未做）。
+- **阶段三 · 发布硬化：部分完成**（npm 打包与安装冒烟已验证；三系统 CI 与自动发布未做）。
 
 详见 [PLAN.md](./PLAN.md)。
 
