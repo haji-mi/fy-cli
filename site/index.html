@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>fy · 终端里的 AI 翻译</title>
+    <meta
+      name="description"
+      content="fy 是一个面向学习与科研场景的会话式 AI 翻译工具。在终端里输入文本即可翻译，并用自然语言继续调整语言与文体。"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="fy 首页">
+        <span class="brand-seal" aria-hidden="true">译</span>
+        <span class="brand-text">
+          <strong>fy</strong>
+          <small>会话式 AI 翻译</small>
+        </span>
+      </a>
+      <p class="event-badge">2026 Qoder 高校创造力大赛 · StudyHack</p>
+    </header>
+
+    <main>
+      <section class="intro" aria-labelledby="intro-title">
+        <div>
+          <p class="eyebrow">A TRANSLATOR THAT STAYS IN THE TERMINAL</p>
+          <h1 id="intro-title">在终端里，<br /><em>把材料读懂。</em></h1>
+        </div>
+        <p class="lede">
+          fy 是面向论文、课程讲义和技术文档的翻译工作台。直接输入文本即可翻译，
+          继续说“再正式一点”“改成英文”就能接着改，不必反复复制粘贴。
+        </p>
+      </section>
+
+      <div class="layout">
+        <section class="terminal-card" aria-label="fy 在线终端">
+          <div class="terminal-bar">
+            <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="terminal-title">fy — NVIDIA AI 翻译</span>
+            <span class="live">LIVE DEMO</span>
+          </div>
+
+          <div class="terminal-screen" id="terminal-log" role="log" aria-live="polite" aria-label="翻译终端输出"></div>
+
+          <form class="terminal-input" id="terminal-form" autocomplete="off">
+            <label class="prompt" for="command-input" aria-hidden="true">&gt;</label>
+            <textarea
+              id="command-input"
+              rows="1"
+              spellcheck="false"
+              maxlength="6000"
+              placeholder="输入文本，或输入 /help 查看命令"
+              aria-label="终端输入"
+            ></textarea>
+            <button type="submit" id="send-button">发送</button>
+          </form>
+          <p class="terminal-hint">Enter 发送 · Shift + Enter 换行 · ↑ ↓ 历史记录</p>
+        </section>
+
+        <aside class="side" aria-label="会话状态">
+          <section class="panel">
+            <h2>当前会话</h2>
+            <dl class="status-grid">
+              <div><dt>目标语言</dt><dd id="settings-target">中文</dd></div>
+              <div><dt>文体</dt><dd id="settings-tone">中性</dd></div>
+              <div><dt>模型</dt><dd id="settings-model">NVIDIA NIM</dd></div>
+              <div><dt>翻译轮数</dt><dd id="settings-turns">0</dd></div>
+            </dl>
+          </section>
+
+          <section class="panel">
+            <h2>试试这些</h2>
+            <div class="quick-actions" id="quick-actions">
+              <button type="button" data-run="/help">/help</button>
+              <button type="button" data-run="Hello, how are you?">Hello, how are you?</button>
+              <button type="button" data-run="翻译成日语">翻译成日语</button>
+              <button type="button" data-run="再正式一点">再正式一点</button>
+              <button type="button" data-run="重新翻译">重新翻译</button>
+              <button type="button" data-run="/status">/status</button>
+            </div>
+          </section>
+
+          <section class="panel note-panel">
+            <h2>关于这个演示</h2>
+            <p>
+              同一套翻译约束来自 fy-cli：原文作为数据处理、低温采样、只输出译文。
+              翻译由 NVIDIA NIM 提供，密钥只保存在服务端 Secret。
+            </p>
+          </section>
+        </aside>
+      </div>
+
+      <section class="notes" aria-label="作品说明">
+        <article>
+          <p class="note-index">01 / 为什么做</p>
+          <h2>翻译不该打断学习节奏</h2>
+          <p>
+            读英文论文、看日文资料时，最耗神的不是生词，而是来回切换工具、反复粘贴、再手动修格式。
+            fy 把翻译变成一次连续对话：先直译，再按“更正式一点”“改成英文”继续调整。
+          </p>
+        </article>
+        <article>
+          <p class="note-index">02 / 怎么用</p>
+          <h2>像用命令行一样翻译</h2>
+          <p>
+            输入文本回车即翻译。输入“翻译成日语”切换目标语言，输入“再正式一点”调整文体，
+            输入“重新翻译”重译上一段原文，输入 /clear 清空上下文。
+          </p>
+        </article>
+        <article>
+          <p class="note-index">03 / 技术内核</p>
+          <h2>同源 CLI + NVIDIA NIM</h2>
+          <p>
+            网页终端与 fy-cli 共享同一套提示词与保护规则；浏览器只发送本次请求，
+            API Key 不会进入前端，翻译正文也不会被保存。
+          </p>
+        </article>
+      </section>
+    </main>
+
+    <footer>
+      <p>fy · 面向学习与科研的翻译工作台</p>
+      <p>原文会发送至 NVIDIA NIM 用于翻译；本演示不保存翻译内容。</p>
+    </footer>
+
+    <script src="./app.js" type="module"></script>
+  </body>
+</html>

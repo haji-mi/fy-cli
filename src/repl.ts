@@ -1,0 +1,142 @@
+import readline from 'node:readline';
+import type { Readable } from 'node:stream';
+import type { Preferences } from './config.js';
+import { handleSlashCommand, type CommandContext } from './commands.js';
+import { languageLabel } from './languages.js';
+import { reportError } from './report.js';
+import type { Session } from './session.js';
+import { handleNaturalLanguage, type TurnContext } from './turn.js';
+import type { TranslationService } from './translate.js';
+import { dim, heading, info, warn, type IO } from './ui.js';
+
+export interface ReplDeps {
+  io: IO;
+  session: Session;
+  service: TranslationService;
+  commands: CommandContext;
+  savePrefs: (prefs: Preferences) => Promise<void>;
+  input?: Readable;
+  initialText?: string;
+  translateFile?: TurnContext['translateFile'];
+  pasteWindowMs?: number;
+  secrets?: readonly string[];
+}
+
+export async function runRepl(deps: ReplDeps): Promise<number> {
+  const io = deps.io;
+  const input = deps.input ?? process.stdin;
+  const pasteWindow = deps.pasteWindowMs ?? 25;
+  const secrets = deps.secrets ?? [];
+  const turnCtx: TurnContext = {
+    io,
+    session: deps.session,
+    service: deps.service,
+    savePrefs: deps.savePrefs,
+    translateFile: deps.translateFile,
+  };
+
+  heading(io, 'fy · NVIDIA AI 翻译');
+  info(io, `模型：${deps.session.prefs.model ?? '未选择'} · 默认翻译成${languageLabel(deps.session.prefs.targetLanguage)}`);
+  dim(io, '输入 /help 查看帮助，/exit 退出');
+  info(io, '');
+
+  const rl = readline.createInterface({
+    input,
+    output: io.stderr,
+    terminal: io.isTTY,
+    prompt: '> ',
+  });
+
+  let inFlight: AbortController | null = null;
+  let exiting = false;
+  let buffer: string[] = [];
+  let timer: NodeJS.Timeout | null = null;
+  let queue: Promise<void> = Promise.resolve();
+  let lastSigint = 0;
+  let settled = false;
+
+  async function processLine(line: string): Promise<void> {
+    const text = line.trim();
+    if (!text) return;
+    try {
+      if (text.startsWith('/')) {
+        const result = await handleSlashCommand(text, deps.commands);
+        if (result.exit) exiting = true;
+        return;
+      }
+      inFlight = new AbortController();
+      await handleNaturalLanguage(text, turnCtx, inFlight.signal);
+    } catch (error) {
+      reportError(io, error, secrets);
+    } finally {
+      inFlight = null;
+    }
+  }
+
+  function onSigint(): void {
+    if (inFlight) {
+      inFlight.abort();
+      warn(io, '已取消当前请求');
+      return;
+    }
+    const now = Date.now();
+    if (now - lastSigint < 1500) {
+      exiting = true;
+      rl.close();
+      return;
+    }
+    lastSigint = now;
+    dim(io, '再按一次 Ctrl+C 退出，或输入 /exit');
+    rl.prompt();
+  }
+
+  return new Promise<number>((resolve) => {
+    function finish(code: number): void {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      process.removeListener('SIGINT', onSigint);
+      rl.close();
+      input.pause?.();
+      resolve(code);
+    }
+
+    function flush(): void {
+      timer = null;
+      if (buffer.length === 0) return;
+      const line = buffer.join('\n');
+      buffer = [];
+      queue = queue
+        .then(() => processLine(line))
+        .then(() => {
+          if (exiting) rl.close();
+          else if (!settled) rl.prompt();
+        });
+    }
+
+    function scheduleFlush(): void {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(flush, pasteWindow);
+    }
+
+    rl.on('line', (line) => {
+      buffer.push(line);
+      scheduleFlush();
+    });
+
+    rl.on('close', () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      flush();
+      queue.then(() => finish(0)).catch(() => finish(1));
+    });
+
+    if (io.isTTY) rl.on('SIGINT', onSigint);
+    else process.on('SIGINT', onSigint);
+
+    if (deps.initialText) queue = queue.then(() => processLine(deps.initialText as string));
+    rl.prompt();
+  });
+}

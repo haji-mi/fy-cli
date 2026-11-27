@@ -1,0 +1,143 @@
+import { describe, expect, it, vi } from 'vitest';
+import { handleSlashCommand, type CommandContext } from '../src/commands.js';
+import { DEFAULT_PREFERENCES } from '../src/config.js';
+import { Session } from '../src/session.js';
+import { createIO } from '../src/ui.js';
+import { memoryStream } from './helpers.js';
+
+function makeContext(overrides: Partial<CommandContext> = {}) {
+  const stdout = memoryStream();
+  const stderr = memoryStream();
+  const io = createIO(stdout, stderr, false);
+  const session = new Session({ ...DEFAULT_PREFERENCES, model: 'test/model', targetLanguage: 'ja' });
+  const ctx: CommandContext = {
+    io,
+    session,
+    catalog: { peek: async () => ({ fetchedAt: Date.now(), count: 42 }) } as unknown as CommandContext['catalog'],
+    probes: { get: async () => ({ status: 'verified', at: Date.now(), latencyMs: 320 }) } as unknown as CommandContext['probes'],
+    selectModel: vi.fn(async () => 'new/model'),
+    retestModel: vi.fn(async () => ({ status: 'verified', at: Date.now() })),
+    apiKeyPresent: true,
+    ...overrides,
+  };
+  return { ctx, stdout, stderr, session };
+}
+
+describe('/exit', () => {
+  it('signals exit for /exit and /quit', async () => {
+    const { ctx } = makeContext();
+    expect(await handleSlashCommand('/exit', ctx)).toEqual({ exit: true });
+    expect(await handleSlashCommand('/quit', ctx)).toEqual({ exit: true });
+  });
+});
+
+describe('/help', () => {
+  it('lists natural language examples and slash commands without network calls', async () => {
+    const { ctx, stderr } = makeContext();
+    expect(await handleSlashCommand('/help', ctx)).toEqual({ exit: false });
+    const text = stderr.text();
+    expect(text).toContain('再正式一点');
+    expect(text).toContain('/model');
+    expect(text).toContain('/clear');
+    expect(text).toContain('隐私');
+    expect(ctx.selectModel).not.toHaveBeenCalled();
+  });
+});
+
+describe('/clear', () => {
+  it('drops conversation turns but keeps preferences', async () => {
+    const { ctx, session } = makeContext();
+    session.record({ source: 'Hello', translation: 'こんにちは', targetLanguage: 'ja', at: Date.now() });
+    await handleSlashCommand('/clear', ctx);
+    expect(session.turns).toHaveLength(0);
+    expect(session.prefs.targetLanguage).toBe('ja');
+    expect(session.prefs.model).toBe('test/model');
+  });
+});
+
+describe('/status', () => {
+  it('reports model, languages, style and cache without translating', async () => {
+    const { ctx, stderr, session } = makeContext();
+    session.prefs.preserve = ['保留变量名'];
+    await handleSlashCommand('/status', ctx);
+    const text = stderr.text();
+    expect(text).toContain('test/model');
+    expect(text).toContain('已验证');
+    expect(text).toContain('日语');
+    expect(text).toContain('保留变量名');
+    expect(text).toContain('42 个模型');
+    expect(text).toContain('NVIDIA_API_KEY');
+    expect(ctx.selectModel).not.toHaveBeenCalled();
+  });
+
+  it('shows unverified when there is no probe record', async () => {
+    const { ctx, stderr } = makeContext({
+      probes: { get: async () => null } as unknown as CommandContext['probes'],
+    });
+    await handleSlashCommand('/status', ctx);
+    expect(stderr.text()).toContain('未验证');
+  });
+});
+
+describe('/model', () => {
+  it('opens the selector', async () => {
+    const { ctx } = makeContext();
+    await handleSlashCommand('/model', ctx);
+    expect(ctx.selectModel).toHaveBeenCalledWith({ refresh: false });
+  });
+
+  it('forces a refresh with /model refresh', async () => {
+    const { ctx } = makeContext();
+    await handleSlashCommand('/model refresh', ctx);
+    expect(ctx.selectModel).toHaveBeenCalledWith({ refresh: true });
+  });
+
+  it('retests the current model with /model test', async () => {
+    const { ctx } = makeContext();
+    await handleSlashCommand('/model test', ctx);
+    expect(ctx.retestModel).toHaveBeenCalledOnce();
+    expect(ctx.selectModel).not.toHaveBeenCalled();
+  });
+});
+
+describe('/preset', () => {
+  it('lists built-in presets', async () => {
+    const { ctx, stderr } = makeContext();
+    await handleSlashCommand('/preset', ctx);
+    expect(stderr.text()).toContain('formal');
+    expect(stderr.text()).toContain('casual');
+    expect(stderr.text()).toContain('literal');
+  });
+
+  it('applies a built-in preset to the session', async () => {
+    const { ctx, session, stderr } = makeContext();
+    await handleSlashCommand('/preset formal', ctx);
+    expect(session.prefs.style.register).toBe('formal');
+    expect(stderr.text()).toContain('已应用文体预设');
+  });
+
+  it('saves the current style as a custom preset', async () => {
+    const savePrefs = vi.fn(async () => {});
+    const { ctx, session, stderr } = makeContext({ savePrefs });
+    session.prefs.style = { register: 'casual', literalness: 'free', extra: ['轻松'] };
+    await handleSlashCommand('/preset save friendly', ctx);
+    expect(session.prefs.presets?.friendly).toEqual(session.prefs.style);
+    expect(savePrefs).toHaveBeenCalledOnce();
+    expect(stderr.text()).toContain('已保存文体预设');
+  });
+
+  it('warns about unknown presets', async () => {
+    const { ctx, stderr } = makeContext();
+    await handleSlashCommand('/preset missing', ctx);
+    expect(stderr.text()).toContain('未知预设');
+  });
+});
+
+describe('unknown commands', () => {
+  it('warns instead of translating', async () => {
+    const { ctx, stderr, stdout } = makeContext();
+    expect(await handleSlashCommand('/nope', ctx)).toEqual({ exit: false });
+    expect(stderr.text()).toContain('未知命令');
+    expect(stdout.text()).toBe('');
+  });
+});

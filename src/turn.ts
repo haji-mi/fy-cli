@@ -1,0 +1,133 @@
+import { extractFileReferences, stripFileReferences, type FileReference } from './fileRef.js';
+import { mergeStyle, routeIntent } from './intent.js';
+import { describeStyle, type Preferences } from './config.js';
+import { languageLabel } from './languages.js';
+import { Session, type Turn } from './session.js';
+import type { TranslationOutcome, TranslationService } from './translate.js';
+import { dim, emitTranslation, info, warn, type IO } from './ui.js';
+
+export interface TurnContext {
+  io: IO;
+  session: Session;
+  service: TranslationService;
+  savePrefs: (prefs: Preferences) => Promise<void>;
+  translateFile?: (refs: FileReference[], instruction: string, signal?: AbortSignal) => Promise<void>;
+}
+
+function recordTurn(ctx: TurnContext, source: string, outcome: TranslationOutcome, targetLanguage: string): void {
+  const turn: Turn = { source, translation: outcome.text, targetLanguage, at: Date.now() };
+  ctx.session.record(turn);
+  emitTranslation(ctx.io, outcome.text);
+  for (const warning of outcome.warnings) warn(ctx.io, warning);
+}
+
+async function translateAndRecord(
+  ctx: TurnContext,
+  source: string,
+  prefs: Preferences,
+  signal?: AbortSignal,
+): Promise<void> {
+  const outcome = await ctx.service.translate(source, prefs, signal);
+  recordTurn(ctx, source, outcome, prefs.targetLanguage);
+}
+
+async function retranslateLast(ctx: TurnContext, signal?: AbortSignal): Promise<void> {
+  const last = ctx.session.last;
+  if (!last) return;
+  await translateAndRecord(ctx, last.source, ctx.session.prefs, signal);
+}
+
+export async function handleNaturalLanguage(line: string, ctx: TurnContext, signal?: AbortSignal): Promise<void> {
+  const fileRefs = extractFileReferences(line);
+  if (fileRefs.length > 0) {
+    if (!ctx.translateFile) {
+      throw new Error('当前会话未启用文件翻译');
+    }
+    await ctx.translateFile(fileRefs, stripFileReferences(line), signal);
+    return;
+  }
+
+  const intent = routeIntent(line);
+  const prefs = ctx.session.prefs;
+
+  switch (intent.kind) {
+    case 'translate': {
+      if (!intent.text.trim()) {
+        info(ctx.io, '请输入要翻译的文本，或输入 /help 查看用法。');
+        return;
+      }
+      const effective: Preferences = {
+        ...prefs,
+        targetLanguage: intent.targetLanguage ?? prefs.targetLanguage,
+        sourceLanguage: intent.sourceLanguage ?? prefs.sourceLanguage,
+      };
+      await translateAndRecord(ctx, intent.text, effective, signal);
+      return;
+    }
+
+    case 'set_target': {
+      prefs.targetLanguage = intent.language.code;
+      if (intent.source) prefs.sourceLanguage = intent.source.code;
+      if (intent.persist) {
+        await ctx.savePrefs(prefs);
+        info(ctx.io, `已将默认目标语言设为${intent.language.label}（后续会话生效）`);
+        return;
+      }
+      info(ctx.io, `本次会话目标语言：${intent.language.label}`);
+      await retranslateLast(ctx, signal);
+      return;
+    }
+
+    case 'set_source': {
+      prefs.sourceLanguage = intent.language ? intent.language.code : 'auto';
+      info(ctx.io, `源语言：${languageLabel(prefs.sourceLanguage)}`);
+      await retranslateLast(ctx, signal);
+      return;
+    }
+
+    case 'set_style': {
+      prefs.style = mergeStyle(prefs.style, intent.patch);
+      info(ctx.io, `文体已调整为${intent.label}（${describeStyle(prefs.style)}）`);
+      await retranslateLast(ctx, signal);
+      return;
+    }
+
+    case 'add_preserve': {
+      if (!prefs.preserve.includes(intent.rule)) {
+        prefs.preserve = [...prefs.preserve, intent.rule].slice(-12);
+      }
+      info(ctx.io, `已添加保留规则：${intent.rule}`);
+      dim(ctx.io, '输入“重新翻译”可让规则作用于上一段原文。');
+      return;
+    }
+
+    case 'retranslate': {
+      const last = ctx.session.last;
+      if (!last) {
+        warn(ctx.io, '当前会话还没有可重新翻译的原文。');
+        return;
+      }
+      const effective: Preferences = intent.targetLanguage
+        ? { ...prefs, targetLanguage: intent.targetLanguage }
+        : prefs;
+      await translateAndRecord(ctx, last.source, effective, signal);
+      return;
+    }
+
+    case 'revise': {
+      const last = ctx.session.last;
+      if (!last) {
+        warn(ctx.io, '当前会话还没有可修改的译文，请先输入要翻译的文本。');
+        return;
+      }
+      const outcome = await ctx.service.revise(
+        { source: last.source, translation: last.translation },
+        intent.instruction,
+        prefs,
+        signal,
+      );
+      recordTurn(ctx, last.source, outcome, prefs.targetLanguage);
+      return;
+    }
+  }
+}

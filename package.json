@@ -1,0 +1,46 @@
+{
+  "name": "fy-cli",
+  "version": "0.2.0",
+  "description": "会话式 AI 翻译命令行工具，由 NVIDIA Build / NIM 驱动",
+  "keywords": [
+    "translate",
+    "translation",
+    "cli",
+    "nvidia",
+    "nim",
+    "ai",
+    "repl"
+  ],
+  "license": "UNLICENSED",
+  "type": "module",
+  "bin": {
+    "fy": "dist/index.js"
+  },
+  "files": [
+    "dist/index.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsup --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "smoke": "node scripts/smoke.mjs",
+    "verify": "npm run typecheck && npm run build && npm run test && npm run smoke",
+    "prepublishOnly": "npm run build"
+  },
+  "dependencies": {
+    "@inquirer/prompts": "^7.10.1",
+    "commander": "^15.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "tsup": "^8.5.1",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}
