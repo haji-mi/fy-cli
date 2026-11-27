@@ -9,7 +9,8 @@ import { loadGlossary, mergeGlossary } from './glossary.js';
 import { mergeStyle, routeIntent } from './intent.js';
 import { findLanguage, languageLabel } from './languages.js';
 import { ModelCatalog, ProbeStore, assertModelSelected } from './models.js';
-import { DEFAULT_BASE_URL, NvidiaClient, type FetchLike } from './nvidia.js';
+import { DEFAULT_BASE_URL, NvidiaClient, type FetchLike, type ModelClient } from './nvidia.js';
+import { PROJECT_API_URL, PROJECT_MODEL, ProjectClient } from './project.js';
 import { ensureConfigured } from './onboarding.js';
 import { formatQualitySummary } from './quality.js';
 import { reportError } from './report.js';
@@ -52,19 +53,6 @@ interface CliOptions {
   report?: string;
   overwrite?: boolean;
 }
-
-const KEY_GUIDANCE = [
-  '尚未检测到 NVIDIA_API_KEY 环境变量。',
-  '',
-  '1. 打开 https://build.nvidia.com ，进入任意模型页面点击 Get API Key 获取密钥。',
-  '2. 设置环境变量后重新运行 fy：',
-  '   PowerShell : $env:NVIDIA_API_KEY = "nvapi-..."',
-  '   Git Bash   : export NVIDIA_API_KEY="nvapi-..."',
-  '   CMD        : set NVIDIA_API_KEY=nvapi-...',
-  '   永久生效   : setx NVIDIA_API_KEY "nvapi-..."（Windows，需重开终端）',
-  '',
-  '密钥只从环境变量读取，不会写入配置文件、缓存或日志。',
-];
 
 async function readAll(stream: Readable): Promise<string> {
   const chunks: Buffer[] = [];
@@ -114,7 +102,7 @@ function buildProgram(io: IO): Command {
     .option('-t, --to <language>', '目标语言（名称或代码，如 日语 / ja）')
     .option('-f, --from <language>', '源语言（默认自动识别，可用 auto）')
     .option('-m, --model <id>', '指定模型 ID')
-    .option('--base-url <url>', 'NVIDIA API 基地址（默认官方地址）')
+    .option('--base-url <url>', 'API 基地址（默认使用项目在线 API）')
     .option('--timeout <ms>', '单次请求超时毫秒数（默认 120000）')
     .option('--refresh-models', '强制刷新模型目录缓存')
     .option('-i, --input <file>', '输入文件（也可用 @文件路径）')
@@ -189,7 +177,7 @@ async function runFileTranslation(
   io: IO,
   deps: CliDeps,
   prefs: Preferences,
-  client: NvidiaClient,
+  client: ModelClient,
   inputPath: string,
   options: CliOptions,
   signal?: AbortSignal,
@@ -225,7 +213,7 @@ async function runPrintMode(
   io: IO,
   deps: CliDeps,
   prefs: Preferences,
-  client: NvidiaClient,
+  client: ModelClient,
   instruction: string,
   options: CliOptions,
 ): Promise<number> {
@@ -317,6 +305,7 @@ export async function main(deps: CliDeps): Promise<number> {
   const interactive = deps.interactiveOverride ?? (stdinIsTTY && stdoutIsTTY);
   const io = createIO(deps.stdout, deps.stderr, interactive);
   const apiKey = (deps.env.NVIDIA_API_KEY ?? '').trim();
+  const projectMode = !apiKey;
 
   let options: CliOptions;
   let instruction: string;
@@ -347,20 +336,26 @@ export async function main(deps: CliDeps): Promise<number> {
     }
     if (options.glossary) prefs.glossary = mergeGlossary(prefs.glossary ?? {}, await loadGlossary(options.glossary));
     if (options.review) prefs.review = true;
-
-    const printMode = Boolean(options.print) || !stdinIsTTY || Boolean(options.input);
-    if (!apiKey) {
-      for (const line of KEY_GUIDANCE) info(io, line);
-      return 2;
+    if (projectMode) {
+      prefs.model = PROJECT_MODEL;
+      prefs.onboarded = true;
     }
 
-    const client = new NvidiaClient({
-      apiKey,
-      baseUrl: options.baseUrl ?? deps.env.FY_CLI_BASE_URL ?? DEFAULT_BASE_URL,
-      fetchImpl: deps.fetchImpl,
-      timeoutMs: parseTimeout(options.timeout ?? deps.env.FY_CLI_TIMEOUT_MS),
-      onRetry: (event) => dim(io, `第 ${event.attempt} 次重试（${event.delayMs}ms 后）：${event.reason}`),
-    });
+    const printMode = Boolean(options.print) || !stdinIsTTY || Boolean(options.input);
+    const timeoutMs = parseTimeout(options.timeout ?? deps.env.FY_CLI_TIMEOUT_MS);
+    const client: ModelClient = projectMode
+      ? new ProjectClient({
+          baseUrl: options.baseUrl ?? deps.env.FY_CLI_PROJECT_API_URL ?? PROJECT_API_URL,
+          fetchImpl: deps.fetchImpl,
+          timeoutMs,
+        })
+      : new NvidiaClient({
+          apiKey,
+          baseUrl: options.baseUrl ?? deps.env.FY_CLI_BASE_URL ?? DEFAULT_BASE_URL,
+          fetchImpl: deps.fetchImpl,
+          timeoutMs,
+          onRetry: (event) => dim(io, `第 ${event.attempt} 次重试（${event.delayMs}ms 后）：${event.reason}`),
+        });
 
     if (printMode) return await runPrintMode(io, deps, prefs, client, instruction, options);
 
@@ -395,7 +390,8 @@ export async function main(deps: CliDeps): Promise<number> {
       probes,
       selectModel: (selectOptions) => selectModelFn(selectorDeps, selectOptions),
       retestModel: () => retestCurrentModel(selectorDeps),
-      apiKeyPresent: true,
+      apiKeyPresent: !projectMode,
+      apiMode: projectMode ? 'project' : 'nvidia',
       savePrefs,
     };
 
@@ -407,7 +403,7 @@ export async function main(deps: CliDeps): Promise<number> {
       savePrefs,
       input: deps.stdin,
       initialText: instruction || undefined,
-      secrets: [apiKey],
+      secrets: apiKey ? [apiKey] : [],
       translateFile: async (refs, fileInstruction, signal) => {
         if (refs.length > 1) {
           throw new FyError('usage', '一次只能翻译一个文件', { hint: '请逐个文件运行 fy。' });

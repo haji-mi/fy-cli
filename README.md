@@ -1,6 +1,6 @@
 # fy-cli
 
-会话式 AI 翻译命令行工具，由 NVIDIA Build / NIM 驱动。像用 Claude Code 一样用翻译：运行 `fy` 进入会话，直接输入文本即可翻译，用自然语言继续修改。
+会话式 AI 翻译命令行工具，默认通过项目在线 API 使用 NVIDIA Build / NIM，也支持使用个人 NVIDIA Key 直连。像用 Claude Code 一样用翻译：运行 `fy` 进入会话，直接输入文本即可翻译，用自然语言继续修改。
 
 首版专注翻译，不做通用聊天、Shell Agent 或多 Provider 平台。阶段二已支持文件翻译、长文本切分、内容保护、术语表、文体预设、有界并发、断点续跑、二次审校和质量报告。
 
@@ -14,9 +14,11 @@ npm install -g https://github.com/haji-mi/fy-cli/archive/refs/heads/master.tar.g
 
 要求 Node.js >= 20.11（推荐 Node 24）。
 
-## 配置 API Key
+## API 模式
 
-密钥只从环境变量读取，不会写入配置文件、缓存或日志。
+默认使用本项目的在线翻译 API，NVIDIA Key 由服务端管理，本地无需配置密钥。
+
+可选：设置 `NVIDIA_API_KEY` 后，CLI 会改为直连 NVIDIA Build / NIM：
 
 1. 打开 <https://build.nvidia.com>，进入任意模型页面点击 **Get API Key**。
 2. 设置环境变量：
@@ -32,7 +34,7 @@ $env:NVIDIA_API_KEY = "nvapi-..."
 setx NVIDIA_API_KEY "nvapi-..."
 ```
 
-首次运行 `fy` 会自动拉取模型目录、引导搜索并选择模型、探测可用性、设置默认目标语言，然后进入翻译会话。
+首次运行 `fy` 会直接进入翻译会话；直连 NVIDIA 时会拉取模型目录、引导搜索并选择模型、探测可用性、设置默认目标语言。
 
 ## 使用
 
@@ -178,8 +180,8 @@ Hello, how have you been?
 
 ## 隐私与安全
 
-- 原文会发送至 NVIDIA 接口用于翻译。
-- API Key、请求头与错误信息全部脱敏；日志和缓存不包含密钥。
+- 默认模式会将原文发送至本项目在线 API，由服务端转发至 NVIDIA；直连模式会直接发送至 NVIDIA。
+- 个人 API Key、请求头与错误信息全部脱敏；日志和缓存不包含密钥。
 - 默认无遥测，不记录翻译正文，翻译内容缓存默认关闭。
 - 使用 `--resume` 时，用户主动开启的检查点会保存已完成分片的译文，以便断点续跑；成功后检查点自动删除。
 - 不执行 Shell，不访问未显式提供的文件。
@@ -194,7 +196,7 @@ Hello, how have you been?
 | `~/.fy-cli/cache/probes.json` | 模型探测结果 |
 | `<输出文件>.fy-state.json` | 文件翻译断点检查点（仅 `--resume` 流程使用，成功后删除） |
 
-可用 `FY_CLI_HOME` 覆盖整个目录，`FY_CLI_BASE_URL` 覆盖接口地址，`FY_CLI_TIMEOUT_MS` 覆盖超时，`NO_COLOR=1` 关闭颜色。
+可用 `FY_CLI_HOME` 覆盖整个目录，`FY_CLI_PROJECT_API_URL` 覆盖项目在线 API 地址，`FY_CLI_BASE_URL` 覆盖 NVIDIA 直连地址，`FY_CLI_TIMEOUT_MS` 覆盖超时，`NO_COLOR=1` 关闭颜色。
 
 ## 输出与退出码
 
@@ -251,7 +253,7 @@ FY_LIVE_TEST=1 NVIDIA_API_KEY=nvapi-... npm test
 
 - **阶段一 · 薄 MVP：已完成**（REPL、自然语言翻译、多轮修订、首次引导、动态模型选择与探测、配置缓存、`-p`、重试与测试）。
 - **阶段二 · 实用 V1：已完成**（`@文件`、长文本切分、Markdown/代码/HTML/占位符保护、术语表、文体预设、分片并发、断点续跑、二次审校与质量报告）。
-- **阶段三 · 发布硬化：部分完成**（npm 打包与安装冒烟已验证；三系统 CI 与自动发布未做）。
+- **阶段三 · 发布硬化：部分完成**（GitHub 安装、项目在线 API、打包与安装冒烟已验证；三系统 CI 与自动发布未做）。
 
 详见 [PLAN.md](./PLAN.md)。
 

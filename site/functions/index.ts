@@ -27,6 +27,14 @@ interface TranslateBody {
   tone?: unknown;
 }
 
+interface CliChatBody {
+  messages?: unknown;
+  model?: unknown;
+  temperature?: unknown;
+  top_p?: unknown;
+  max_tokens?: unknown;
+}
+
 function json(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
     status,
@@ -81,7 +89,13 @@ function stripDecorations(raw: string): string {
   return text.trim();
 }
 
-async function requestModel(apiKey: string, model: string, messages: unknown, signal: AbortSignal) {
+async function requestModel(
+  apiKey: string,
+  model: string,
+  messages: unknown,
+  signal: AbortSignal,
+  options: { temperature?: number; top_p?: number; max_tokens?: number } = {},
+) {
   return await fetch(`${NVIDIA_BASE}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -92,13 +106,115 @@ async function requestModel(apiKey: string, model: string, messages: unknown, si
     body: JSON.stringify({
       model,
       messages,
-      temperature: 0.2,
-      top_p: 0.7,
-      max_tokens: 8192,
+      temperature: options.temperature ?? 0.2,
+      top_p: options.top_p ?? 0.7,
+      max_tokens: options.max_tokens ?? 8192,
       stream: false,
     }),
     signal,
   });
+}
+
+async function handleCliChat(request: Request): Promise<Response> {
+  const apiKey = Deno.env.get('NVIDIA_API_KEY');
+  if (!apiKey) {
+    return failure('service_not_configured', 'CLI 翻译服务尚未配置 NVIDIA 密钥。', 503);
+  }
+
+  let body: CliChatBody;
+  try {
+    body = (await request.json()) as CliChatBody;
+  } catch {
+    return failure('invalid_json', '请求内容不是有效 JSON。');
+  }
+
+  if (!Array.isArray(body.messages)) {
+    return failure('invalid_messages', '缺少 messages 数组。');
+  }
+
+  const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [];
+  for (const entry of body.messages) {
+    if (!entry || typeof entry !== 'object') return failure('invalid_messages', 'messages 格式不正确。');
+    const item = entry as { role?: unknown; content?: unknown };
+    if (item.role !== 'system' && item.role !== 'user' && item.role !== 'assistant') {
+      return failure('invalid_messages', 'messages 包含无效角色。');
+    }
+    if (typeof item.content !== 'string') return failure('invalid_messages', 'messages 内容必须是字符串。');
+    messages.push({ role: item.role, content: item.content });
+  }
+
+  const totalChars = messages.reduce((sum, message) => sum + message.content.length, 0);
+  if (totalChars > 100_000) return failure('text_too_long', 'CLI 翻译请求超过 100000 字符。');
+  if (!messages.some((message) => message.role === 'user' && message.content.includes('<source_text>'))) {
+    return failure('invalid_translation_request', 'CLI 接口仅接受翻译请求。');
+  }
+
+  const temperature = typeof body.temperature === 'number' && Number.isFinite(body.temperature)
+    ? Math.min(2, Math.max(0, body.temperature))
+    : 0.2;
+  const topP = typeof body.top_p === 'number' && Number.isFinite(body.top_p)
+    ? Math.min(1, Math.max(0, body.top_p))
+    : 0.7;
+  const maxTokens = typeof body.max_tokens === 'number' && Number.isInteger(body.max_tokens)
+    ? Math.min(8192, Math.max(1, body.max_tokens))
+    : 8192;
+
+  for (const model of DEFAULT_MODELS) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60_000);
+    try {
+      const response = await requestModel(apiKey, model, messages, controller.signal, {
+        temperature,
+        top_p: topP,
+        max_tokens: maxTokens,
+      });
+      if (response.status === 404 || response.status === 403) {
+        await response.body?.cancel();
+        continue;
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        if (response.status === 401) {
+          return failure('upstream_auth', 'CLI 翻译服务鉴权失败，作品作者需要检查密钥配置。', 503);
+        }
+        if (response.status === 429) {
+          return failure('rate_limited', '翻译请求过于频繁，请稍后再试。', 429);
+        }
+        return failure('upstream_error', 'NVIDIA 服务暂时不可用，请稍后再试。', 502);
+      }
+
+      const payload = (await response.json()) as {
+        choices?: Array<{ message?: { content?: unknown }; finish_reason?: unknown }>;
+      };
+      const first = payload.choices?.[0];
+      const content = first?.message?.content;
+      const translation = stripDecorations(typeof content === 'string' ? content : '');
+      if (!translation) {
+        return failure('empty_translation', '翻译结果为空，请稍后再试。', 502);
+      }
+      return json({
+        id: `fy-${crypto.randomUUID()}`,
+        object: 'chat.completion',
+        model,
+        choices: [{
+          index: 0,
+          message: { role: 'assistant', content: translation },
+          finish_reason: first?.finish_reason === 'length' ? 'length' : 'stop',
+        }],
+      });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        return failure('timeout', 'CLI 翻译请求超时，请缩短文本或稍后再试。', 504);
+      }
+      if (model === DEFAULT_MODELS[DEFAULT_MODELS.length - 1]) {
+        return failure('network_error', '无法连接 CLI 翻译服务，请稍后再试。', 502);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return failure('model_unavailable', '当前没有可用的翻译模型，请稍后再试。', 503);
 }
 
 async function handleTranslate(request: Request): Promise<Response> {
@@ -198,6 +314,11 @@ Deno.serve(async (request: Request) => {
   if (relativePath === '/api/translate') {
     if (request.method !== 'POST') return failure('method_not_allowed', '仅支持 POST。', 405);
     return await handleTranslate(request);
+  }
+
+  if (relativePath === '/api/cli/chat') {
+    if (request.method !== 'POST') return failure('method_not_allowed', '仅支持 POST。', 405);
+    return await handleCliChat(request);
   }
 
   return failure('not_found', '接口不存在。', 404);

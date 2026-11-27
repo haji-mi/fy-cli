@@ -2,7 +2,7 @@ import { rm } from 'node:fs/promises';
 import { catalogCachePath, probeCachePath } from './paths.js';
 import { readJson, writeJsonAtomic } from './jsonStore.js';
 import { FyError, isFyError } from './errors.js';
-import type { ModelInfo, NvidiaClient } from './nvidia.js';
+import type { ModelClient, ModelInfo } from './nvidia.js';
 import { buildProbeMessages, probeOutputAcceptable, probeSample } from './prompts.js';
 import { stripTranslationDecorations } from './translate.js';
 
@@ -43,12 +43,12 @@ export interface CatalogOptions {
 }
 
 export class ModelCatalog {
-  private readonly client: NvidiaClient;
+  private readonly client: ModelClient;
   private readonly file: string;
   private readonly ttlMs: number;
   private readonly now: () => number;
 
-  constructor(client: NvidiaClient, options: CatalogOptions = {}) {
+  constructor(client: ModelClient, options: CatalogOptions = {}) {
     this.client = client;
     this.file = options.file ?? catalogCachePath();
     this.ttlMs = options.ttlMs ?? CATALOG_TTL_MS;
@@ -158,7 +158,7 @@ export interface ProbeOptions {
 }
 
 export async function probeModel(
-  client: NvidiaClient,
+  client: ModelClient,
   modelId: string,
   targetLanguage: string,
   options: ProbeOptions = {},
@@ -172,6 +172,8 @@ export async function probeModel(
         messages: buildProbeMessages(targetLanguage),
         temperature: 0,
         max_tokens: 256,
+        targetLanguage,
+        tone: 'neutral',
       },
       options.signal,
     );

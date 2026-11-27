@@ -1,5 +1,5 @@
 import { FyError } from './errors.js';
-import type { ChatResult, NvidiaClient } from './nvidia.js';
+import type { ChatClient, ChatResult } from './nvidia.js';
 import type { Preferences } from './config.js';
 import { buildRevisionMessages, buildReviewMessages, buildTranslationMessages, maxTokensFor } from './prompts.js';
 
@@ -87,10 +87,18 @@ function toOutcome(result: ChatResult, source: string): TranslationOutcome {
   return { text: cleaned.text, warnings: cleaned.warnings, finishReason: result.finishReason };
 }
 
-export class TranslationService {
-  private readonly client: NvidiaClient;
+function projectTone(prefs: Preferences): string {
+  if (prefs.style.register === 'formal') return 'formal';
+  if (prefs.style.register === 'casual') return 'casual';
+  if (prefs.style.literalness === 'literal') return 'literal';
+  if (prefs.style.literalness === 'free') return 'free';
+  return 'neutral';
+}
 
-  constructor(client: NvidiaClient) {
+export class TranslationService {
+  private readonly client: ChatClient;
+
+  constructor(client: ChatClient) {
     this.client = client;
   }
 
@@ -102,6 +110,8 @@ export class TranslationService {
         temperature: 0.2,
         top_p: 0.7,
         max_tokens: maxTokensFor(text),
+        targetLanguage: prefs.targetLanguage,
+        tone: projectTone(prefs),
       },
       signal,
     );
@@ -121,6 +131,8 @@ export class TranslationService {
         temperature: 0.1,
         top_p: 0.7,
         max_tokens: maxTokensFor(sourceText),
+        targetLanguage: prefs.targetLanguage,
+        tone: projectTone(prefs),
       },
       signal,
     );
@@ -140,6 +152,8 @@ export class TranslationService {
         temperature: 0.3,
         top_p: 0.8,
         max_tokens: maxTokensFor(previous.source + instruction),
+        targetLanguage: prefs.targetLanguage,
+        tone: projectTone(prefs),
       },
       signal,
     );

@@ -15,6 +15,8 @@ export interface ChatRequest {
   temperature?: number;
   top_p?: number;
   max_tokens?: number;
+  targetLanguage?: string;
+  tone?: string;
 }
 
 export interface ChatResult {
@@ -30,6 +32,14 @@ export interface ModelInfo {
 
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 export type SleepFn = (ms: number, signal?: AbortSignal) => Promise<void>;
+
+export interface ChatClient {
+  chat(request: ChatRequest, signal?: AbortSignal): Promise<ChatResult>;
+}
+
+export interface ModelClient extends ChatClient {
+  listModels(signal?: AbortSignal): Promise<ModelInfo[]>;
+}
 
 export interface RetryEvent {
   attempt: number;
@@ -78,7 +88,7 @@ function combineSignals(outer: AbortSignal | undefined, timeoutMs: number): { si
   };
 }
 
-function extractContent(payload: unknown): { text: string; finishReason: string | null } {
+export function extractContent(payload: unknown): { text: string; finishReason: string | null } {
   const root = payload as { choices?: unknown };
   const choices = Array.isArray(root?.choices) ? root.choices : [];
   const first = choices[0] as
@@ -144,7 +154,14 @@ export class NvidiaClient {
   }
 
   async chat(request: ChatRequest, signal?: AbortSignal): Promise<ChatResult> {
-    const payload = await this.requestJson('POST', '/chat/completions', { ...request, stream: false }, signal);
+    const payload = await this.requestJson('POST', '/chat/completions', {
+      model: request.model,
+      messages: request.messages,
+      temperature: request.temperature,
+      top_p: request.top_p,
+      max_tokens: request.max_tokens,
+      stream: false,
+    }, signal);
     const { text, finishReason } = extractContent(payload);
     const model = (payload as { model?: unknown }).model;
     if (!text.trim()) {

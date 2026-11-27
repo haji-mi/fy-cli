@@ -91,12 +91,22 @@ describe('startup arguments', () => {
 });
 
 describe('missing configuration', () => {
-  it('guides the user when the API key is absent', async () => {
-    const result = await run(['-p', 'Hello'], { env: { NVIDIA_API_KEY: undefined } });
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('build.nvidia.com');
-    expect(result.err).toContain('NVIDIA_API_KEY');
-    expect(result.out).toBe('');
+  it('uses the project API when no NVIDIA key is set', async () => {
+    let requestUrl = '';
+    let requestOrigin = '';
+    const result = await run(['-p', 'Hello'], {
+      env: { NVIDIA_API_KEY: undefined },
+      fetchImpl: async (url, init) => {
+        requestUrl = url;
+        requestOrigin = new Headers(init.headers).get('origin') ?? '';
+        return chatResponse('你好');
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.out).toBe('你好\n');
+    expect(result.err).toBe('');
+    expect(requestUrl).toContain('/api/cli/chat');
+    expect(requestOrigin).toBe('https://fy-translator-rotsdrhw6bt.qoder.zone');
   });
 
   it('asks for a model when none is configured', async () => {

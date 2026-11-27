@@ -13,6 +13,7 @@ export interface CommandContext {
   selectModel: (options?: { refresh?: boolean }) => Promise<string | null>;
   retestModel: () => Promise<unknown>;
   apiKeyPresent: boolean;
+  apiMode?: 'nvidia' | 'project';
   savePrefs?: (prefs: Preferences) => Promise<void>;
 }
 
@@ -44,7 +45,7 @@ const HELP_LINES = [
   '  /help             显示本帮助',
   '  /exit             退出（Ctrl+D 同样退出）',
   '',
-  '隐私：原文会发送到 NVIDIA 接口用于翻译；本地不保存翻译正文，API Key 只从环境变量读取。',
+  '隐私：原文会发送到翻译服务；本地不保存翻译正文，个人 API Key 仅从环境变量读取。',
 ];
 
 async function showStatus(ctx: CommandContext): Promise<void> {
@@ -61,7 +62,7 @@ async function showStatus(ctx: CommandContext): Promise<void> {
   info(io, `文体：${describeStyle(prefs.style)}`);
   info(io, `保留规则：${prefs.preserve.length === 0 ? '无' : prefs.preserve.join('；')}`);
   info(io, `会话上下文：${session.turns.length} 轮（/clear 可清空）`);
-  info(io, `API Key：${ctx.apiKeyPresent ? '已从环境变量 NVIDIA_API_KEY 读取' : '未设置'}`);
+  info(io, `API：${ctx.apiMode === 'project' ? '项目在线翻译服务（密钥由服务端管理）' : ctx.apiKeyPresent ? 'NVIDIA API（NVIDIA_API_KEY）' : '未配置'}`);
   info(io, `模型目录缓存：${cached ? `${cached.count} 个模型 · ${new Date(cached.fetchedAt).toLocaleString()}` : '无缓存'}`);
   dim(io, `配置文件：${configPath()}`);
 }

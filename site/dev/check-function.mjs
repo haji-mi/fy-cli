@@ -45,6 +45,29 @@ const success = await call('/api/translate', {
 console.log('translate', success.status, success.body);
 if (!success.body.ok || success.body.translation !== '你好，世界') throw new Error('translation check failed');
 
+const cliChat = await call('/api/cli/chat', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({
+    messages: [
+      { role: 'system', content: 'translate to Chinese' },
+      { role: 'user', content: '<source_text>\nHello world\n</source_text>' },
+    ],
+    targetLanguage: 'zh',
+    tone: 'formal',
+  }),
+});
+console.log('cli chat', cliChat.status, cliChat.body);
+if (cliChat.body.choices?.[0]?.message?.content !== '你好，世界') throw new Error('CLI chat check failed');
+
+const cliInvalid = await call('/api/cli/chat', {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ messages: [{ role: 'user', content: 'general chat' }] }),
+});
+console.log('cli invalid', cliInvalid.status, cliInvalid.body);
+if (cliInvalid.status !== 400) throw new Error('CLI translation-only check failed');
+
 const empty = await call('/api/translate', {
   method: 'POST',
   headers: { 'content-type': 'application/json' },

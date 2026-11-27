@@ -71,6 +71,7 @@ function runCli(args: string[], options: { stdin?: string; key?: string | null }
         ...process.env,
         NVIDIA_API_KEY: options.key === null ? '' : (options.key ?? 'nvapi-e2e-test-key'),
         FY_CLI_BASE_URL: baseUrl,
+        FY_CLI_PROJECT_API_URL: `${baseUrl}/api/cli/chat`,
         FY_CLI_HOME: tmp.dir,
         NO_COLOR: '1',
       },
@@ -122,11 +123,15 @@ describe.skipIf(!built)('packaged CLI end-to-end', () => {
     expect(body?.messages?.[0]?.content).toContain('日语');
   });
 
-  it('exits 2 with guidance when the key is missing', async () => {
+  it('uses the project API when the key is missing', async () => {
+    state.status = 200;
+    state.text = '你好';
+    state.requests.length = 0;
     const result = await runCli(['-p', 'Hello', '-m', 'test/model'], { key: null });
-    expect(result.code).toBe(2);
-    expect(result.err).toContain('NVIDIA_API_KEY');
-    expect(result.out).toBe('');
+    expect(result.code).toBe(0);
+    expect(result.out).toBe('你好\n');
+    expect(result.err).toBe('');
+    expect(state.requests.at(-1)?.route).toContain('/api/cli/chat');
   });
 
   it('exits 3 on auth failure and never leaks the key', async () => {

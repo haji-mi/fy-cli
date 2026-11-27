@@ -1,14 +1,14 @@
 import { confirm, search } from '@inquirer/prompts';
 import { FyError } from './errors.js';
 import { STATUS_LABELS, searchModels, type ModelCatalog, type ProbeRecord, type ProbeStore } from './models.js';
-import type { NvidiaClient } from './nvidia.js';
+import type { ModelClient } from './nvidia.js';
 import { probeModel } from './models.js';
 import type { Preferences } from './config.js';
 import { dim, info, paint, success, warn, type IO } from './ui.js';
 
 export interface SelectorDeps {
   io: IO;
-  client: NvidiaClient;
+  client: ModelClient;
   catalog: ModelCatalog;
   probes: ProbeStore;
   prefs: Preferences;

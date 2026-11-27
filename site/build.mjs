@@ -1,4 +1,4 @@
-import { copyFile, mkdir, rm } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -11,4 +11,8 @@ await mkdir(dist, { recursive: true });
 for (const file of files) {
   await copyFile(path.join(root, file), path.join(dist, file));
 }
-console.log(`site build: ${files.join(', ')} -> dist/`);
+const publicDir = path.join(root, 'public');
+for (const file of await readdir(publicDir)) {
+  await copyFile(path.join(publicDir, file), path.join(dist, file));
+}
+console.log(`site build: ${files.join(', ')} + public/* -> dist/`);
