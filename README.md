@@ -6,10 +6,10 @@
 
 ## 安装
 
-需要先安装 [Git](https://git-scm.com/downloads)，然后运行：
+直接安装 GitHub 上的最新版本：
 
 ```bash
-npm install -g github:haji-mi/fy-cli
+npm install -g https://github.com/haji-mi/fy-cli/archive/refs/heads/master.tar.gz
 ```
 
 要求 Node.js >= 20.11（推荐 Node 24）。
