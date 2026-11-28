@@ -50,6 +50,8 @@ export interface RetryEvent {
 export interface NvidiaClientOptions {
   apiKey: string;
   baseUrl?: string;
+  providerName?: string;
+  allowEmptyKey?: boolean;
   fetchImpl?: FetchLike;
   timeoutMs?: number;
   retry?: Partial<RetryPolicy>;
@@ -114,6 +116,7 @@ export function extractContent(payload: unknown): { text: string; finishReason: 
 export class NvidiaClient {
   private readonly apiKey: string;
   private readonly baseUrl: string;
+  private readonly providerName: string;
   private readonly fetchImpl: FetchLike;
   private readonly timeoutMs: number;
   private readonly retry: RetryPolicy;
@@ -122,13 +125,15 @@ export class NvidiaClient {
   private readonly onRetry?: (event: RetryEvent) => void;
 
   constructor(options: NvidiaClientOptions) {
-    if (!options.apiKey || !options.apiKey.trim()) {
-      throw new FyError('config', '缺少 NVIDIA_API_KEY', {
-        hint: '在 https://build.nvidia.com 获取密钥后设置环境变量 NVIDIA_API_KEY。',
+    const trimmedKey = (options.apiKey ?? '').trim();
+    if (!options.allowEmptyKey && !trimmedKey) {
+      throw new FyError('config', '缺少 API Key', {
+        hint: '请设置对应供应商的 API Key 环境变量（如 NVIDIA_API_KEY / DEEPSEEK_API_KEY / FY_API_KEY），或直接运行 fy 交互配置。',
       });
     }
-    this.apiKey = options.apiKey.trim();
+    this.apiKey = trimmedKey;
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
+    this.providerName = options.providerName?.trim() || 'API';
     this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.retry = { ...DEFAULT_RETRY_POLICY, ...options.retry };
@@ -186,13 +191,15 @@ export class NvidiaClient {
       const { signal, timedOut } = combineSignals(outerSignal, this.timeoutMs);
       let retryAfterMs: number | undefined;
       try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        };
+        if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
+
         const response = await this.fetchImpl(url, {
           method,
-          headers: {
-            Authorization: `Bearer ${this.apiKey}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
+          headers,
           body: body === undefined ? undefined : JSON.stringify(body),
           signal,
         });
@@ -201,8 +208,9 @@ export class NvidiaClient {
           const rawBody = await response.text().catch(() => '');
           retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
           const code = errorCodeForStatus(response.status);
-          const detail = truncate(redact(rawBody, [this.apiKey]));
-          throw new FyError(code, `NVIDIA 接口返回 ${response.status}${detail ? `：${detail}` : ''}`, {
+          const secrets = this.apiKey ? [this.apiKey] : [];
+          const detail = truncate(redact(rawBody, secrets));
+          throw new FyError(code, `${this.providerName} 接口返回 ${response.status}${detail ? `：${detail}` : ''}`, {
             status: response.status,
             hint: hintForStatus(response.status),
             retryable: response.status === 429 || response.status >= 500,
@@ -213,8 +221,8 @@ export class NvidiaClient {
         try {
           return JSON.parse(rawText) as unknown;
         } catch {
-          throw new FyError('api', 'NVIDIA 接口返回的内容不是有效 JSON', {
-            hint: '可能是代理或网关拦截了请求，请检查网络与 FY_CLI_BASE_URL。',
+          throw new FyError('api', `${this.providerName} 接口返回的内容不是有效 JSON`, {
+            hint: '可能是代理或网关拦截了请求，请检查网络与 API 基地址（--base-url / FY_BASE_URL）。',
           });
         }
       } catch (error) {
@@ -240,7 +248,8 @@ export class NvidiaClient {
       });
     }
     const message = error instanceof Error ? error.message : String(error);
-    return new FyError('network', `网络请求失败：${redact(message, [this.apiKey])}`, {
+    const secrets = this.apiKey ? [this.apiKey] : [];
+    return new FyError('network', `网络请求失败：${redact(message, secrets)}`, {
       hint: '检查网络连接、代理设置，或稍后重试。',
       cause: error,
     });
