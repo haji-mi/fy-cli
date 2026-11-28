@@ -253,11 +253,11 @@ var SHORT_LANGUAGE_CODES = {
   \u8D8A: "vi"
 };
 var BY_CODE = new Map(LANGUAGES.map((lang) => [lang.code.toLowerCase(), lang]));
-function normalizeToken(input) {
-  return input.trim().toLowerCase().replace(/[\s_]+/g, "").replace(/[（(].*?[)）]/g, "");
+function normalizeToken(input2) {
+  return input2.trim().toLowerCase().replace(/[\s_]+/g, "").replace(/[（(].*?[)）]/g, "");
 }
-function findLanguage(input) {
-  const token = normalizeToken(input);
+function findLanguage(input2) {
+  const token = normalizeToken(input2);
   if (!token) return null;
   const direct = BY_CODE.get(token);
   if (direct) return direct;
@@ -266,10 +266,10 @@ function findLanguage(input) {
   }
   return null;
 }
-function findPairLanguage(input) {
-  const full = findLanguage(input);
+function findPairLanguage(input2) {
+  const full = findLanguage(input2);
   if (full) return full;
-  const trimmed = input.trim();
+  const trimmed = input2.trim();
   const code2 = SHORT_LANGUAGE_CODES[trimmed];
   return code2 ? findLanguage(code2) : null;
 }
@@ -579,12 +579,12 @@ function hashText(text) {
   }
   return hash >>> 0;
 }
-function protectContent(input) {
-  let nonce = hashText(input).toString(36).toUpperCase();
-  while (input.includes(`FYPROTECT${nonce}`)) nonce = `${nonce}X`;
+function protectContent(input2) {
+  let nonce = hashText(input2).toString(36).toUpperCase();
+  while (input2.includes(`FYPROTECT${nonce}`)) nonce = `${nonce}X`;
   const spans = [];
   const tokens = [];
-  const text = input.replace(PROTECTED_PATTERN, (match) => {
+  const text = input2.replace(PROTECTED_PATTERN, (match) => {
     const index = spans.length;
     spans.push(match);
     const token = `FYPROTECT${nonce}X${index}Y`;
@@ -1005,16 +1005,16 @@ async function translateFile(options) {
 
 // src/fileRef.ts
 var FILE_REFERENCE_PATTERN = /(?<![\w])@(?:"([^"]+)"|'([^']+)'|([^\s]+))/g;
-function extractFileReferences(input) {
+function extractFileReferences(input2) {
   const refs = [];
-  for (const match of input.matchAll(FILE_REFERENCE_PATTERN)) {
+  for (const match of input2.matchAll(FILE_REFERENCE_PATTERN)) {
     const rawPath = (match[1] ?? match[2] ?? match[3] ?? "").replace(/[，,。；;]+$/, "");
     if (rawPath) refs.push({ raw: match[0], path: rawPath });
   }
   return refs;
 }
-function stripFileReferences(input) {
-  return input.replace(FILE_REFERENCE_PATTERN, " ").replace(/\s+/g, " ").trim();
+function stripFileReferences(input2) {
+  return input2.replace(FILE_REFERENCE_PATTERN, " ").replace(/\s+/g, " ").trim();
 }
 
 // src/glossary.ts
@@ -1254,8 +1254,8 @@ function parseSlashIntent(rawBody) {
   }
   return null;
 }
-function routeIntent(input) {
-  const text = input.trim();
+function routeIntent(input2) {
+  const text = input2.trim();
   if (!text) return { kind: "translate", text: "" };
   if (!text.startsWith("/")) return { kind: "translate", text };
   return parseSlashIntent(text.slice(1)) ?? { kind: "translate", text };
@@ -2087,6 +2087,7 @@ function extractContent(payload) {
 var NvidiaClient = class {
   apiKey;
   baseUrl;
+  providerName;
   fetchImpl;
   timeoutMs;
   retry;
@@ -2094,13 +2095,15 @@ var NvidiaClient = class {
   random;
   onRetry;
   constructor(options) {
-    if (!options.apiKey || !options.apiKey.trim()) {
-      throw new FyError("config", "\u7F3A\u5C11 NVIDIA_API_KEY", {
-        hint: "\u5728 https://build.nvidia.com \u83B7\u53D6\u5BC6\u94A5\u540E\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF NVIDIA_API_KEY\u3002"
+    const trimmedKey = (options.apiKey ?? "").trim();
+    if (!options.allowEmptyKey && !trimmedKey) {
+      throw new FyError("config", "\u7F3A\u5C11 API Key", {
+        hint: "\u8BF7\u8BBE\u7F6E\u5BF9\u5E94\u4F9B\u5E94\u5546\u7684 API Key \u73AF\u5883\u53D8\u91CF\uFF08\u5982 NVIDIA_API_KEY / DEEPSEEK_API_KEY / FY_API_KEY\uFF09\uFF0C\u6216\u76F4\u63A5\u8FD0\u884C fy \u4EA4\u4E92\u914D\u7F6E\u3002"
       });
     }
-    this.apiKey = options.apiKey.trim();
+    this.apiKey = trimmedKey;
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+    this.providerName = options.providerName?.trim() || "API";
     this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.retry = { ...DEFAULT_RETRY_POLICY, ...options.retry };
@@ -2149,13 +2152,14 @@ var NvidiaClient = class {
       const { signal, timedOut } = combineSignals(outerSignal, this.timeoutMs);
       let retryAfterMs;
       try {
+        const headers = {
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        };
+        if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
         const response = await this.fetchImpl(url, {
           method,
-          headers: {
-            Authorization: `Bearer ${this.apiKey}`,
-            "Content-Type": "application/json",
-            Accept: "application/json"
-          },
+          headers,
           body: body === void 0 ? void 0 : JSON.stringify(body),
           signal
         });
@@ -2163,8 +2167,9 @@ var NvidiaClient = class {
           const rawBody = await response.text().catch(() => "");
           retryAfterMs = parseRetryAfter(response.headers.get("retry-after"));
           const code2 = errorCodeForStatus(response.status);
-          const detail = truncate(redact(rawBody, [this.apiKey]));
-          throw new FyError(code2, `NVIDIA \u63A5\u53E3\u8FD4\u56DE ${response.status}${detail ? `\uFF1A${detail}` : ""}`, {
+          const secrets = this.apiKey ? [this.apiKey] : [];
+          const detail = truncate(redact(rawBody, secrets));
+          throw new FyError(code2, `${this.providerName} \u63A5\u53E3\u8FD4\u56DE ${response.status}${detail ? `\uFF1A${detail}` : ""}`, {
             status: response.status,
             hint: hintForStatus(response.status),
             retryable: response.status === 429 || response.status >= 500
@@ -2174,8 +2179,8 @@ var NvidiaClient = class {
         try {
           return JSON.parse(rawText);
         } catch {
-          throw new FyError("api", "NVIDIA \u63A5\u53E3\u8FD4\u56DE\u7684\u5185\u5BB9\u4E0D\u662F\u6709\u6548 JSON", {
-            hint: "\u53EF\u80FD\u662F\u4EE3\u7406\u6216\u7F51\u5173\u62E6\u622A\u4E86\u8BF7\u6C42\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u4E0E FY_CLI_BASE_URL\u3002"
+          throw new FyError("api", `${this.providerName} \u63A5\u53E3\u8FD4\u56DE\u7684\u5185\u5BB9\u4E0D\u662F\u6709\u6548 JSON`, {
+            hint: "\u53EF\u80FD\u662F\u4EE3\u7406\u6216\u7F51\u5173\u62E6\u622A\u4E86\u8BF7\u6C42\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u4E0E API \u57FA\u5730\u5740\uFF08--base-url / FY_BASE_URL\uFF09\u3002"
           });
         }
       } catch (error) {
@@ -2199,84 +2204,289 @@ var NvidiaClient = class {
       });
     }
     const message = error instanceof Error ? error.message : String(error);
-    return new FyError("network", `\u7F51\u7EDC\u8BF7\u6C42\u5931\u8D25\uFF1A${redact(message, [this.apiKey])}`, {
+    const secrets = this.apiKey ? [this.apiKey] : [];
+    return new FyError("network", `\u7F51\u7EDC\u8BF7\u6C42\u5931\u8D25\uFF1A${redact(message, secrets)}`, {
       hint: "\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u3001\u4EE3\u7406\u8BBE\u7F6E\uFF0C\u6216\u7A0D\u540E\u91CD\u8BD5\u3002",
       cause: error
     });
   }
 };
 
-// src/project.ts
-var PROJECT_API_URL = "https://fy-translator-rotsdrhw6bt.qoder.zone/functions/v1/app/api/cli/chat";
-var PROJECT_ORIGIN = "https://fy-translator-rotsdrhw6bt.qoder.zone";
-var PROJECT_MODEL = "project/managed";
-var ProjectClient = class {
-  baseUrl;
-  fetchImpl;
-  timeoutMs;
-  constructor(options = {}) {
-    this.baseUrl = (options.baseUrl ?? PROJECT_API_URL).replace(/\/+$/, "");
-    this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
-    this.timeoutMs = options.timeoutMs ?? 12e4;
+// src/providers.ts
+import { input, password, select } from "@inquirer/prompts";
+var PROVIDER_PRESETS = [
+  {
+    id: "nvidia",
+    name: "NVIDIA Build / NIM",
+    baseUrl: "https://integrate.api.nvidia.com/v1",
+    envKey: "NVIDIA_API_KEY",
+    requiresKey: true,
+    docsUrl: "https://build.nvidia.com",
+    description: "\u514D\u8D39\u6CE8\u518C\u9886 API Key\uFF0C\u63D0\u4F9B\u591A\u6B3E\u5F00\u6E90\u5927\u6A21\u578B"
+  },
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    envKey: "DEEPSEEK_API_KEY",
+    requiresKey: true,
+    docsUrl: "https://platform.deepseek.com",
+    description: "\u4E2D\u6587\u4E0E\u4E2D\u82F1\u4E92\u8BD1\u8D28\u91CF\u4F18\u79C0\uFF0COpenAI \u517C\u5BB9\u63A5\u53E3"
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    envKey: "OPENAI_API_KEY",
+    requiresKey: true,
+    docsUrl: "https://platform.openai.com/api-keys",
+    description: "OpenAI \u5B98\u65B9\u63A5\u53E3"
+  },
+  {
+    id: "siliconflow",
+    name: "\u7845\u57FA\u6D41\u52A8 SiliconFlow",
+    baseUrl: "https://api.siliconflow.cn/v1",
+    envKey: "SILICONFLOW_API_KEY",
+    requiresKey: true,
+    docsUrl: "https://cloud.siliconflow.cn",
+    description: "\u56FD\u5185\u76F4\u8FDE\u7A33\u5B9A\uFF0C\u652F\u6301\u591A\u6B3E Qwen / DeepSeek \u6A21\u578B"
+  },
+  {
+    id: "openrouter",
+    name: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    envKey: "OPENROUTER_API_KEY",
+    requiresKey: true,
+    docsUrl: "https://openrouter.ai/keys",
+    description: "\u805A\u5408\u5168\u7403\u4E3B\u6D41\u6A21\u578B\uFF0C\u7EDF\u4E00 OpenAI \u517C\u5BB9\u63A5\u53E3"
+  },
+  {
+    id: "ollama",
+    name: "Ollama\uFF08\u672C\u5730\u6A21\u578B\uFF09",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    envKey: "OLLAMA_API_KEY",
+    requiresKey: false,
+    docsUrl: "https://ollama.com",
+    description: "\u672C\u5730\u8FD0\u884C\uFF0C\u65E0\u9700 API Key\uFF0C\u79BB\u7EBF\u53EF\u7528"
+  },
+  {
+    id: "custom",
+    name: "\u81EA\u5B9A\u4E49\u4F9B\u5E94\u5546\uFF08OpenAI \u517C\u5BB9\uFF09",
+    baseUrl: "",
+    envKey: "FY_API_KEY",
+    requiresKey: false,
+    docsUrl: "",
+    description: "\u586B\u5199\u4EFB\u610F OpenAI \u517C\u5BB9 API \u57FA\u5730\u5740\uFF08Base URL\uFF09\u4E0E\u5BC6\u94A5"
   }
-  async listModels() {
-    return [{ id: PROJECT_MODEL, ownedBy: "fy-project" }];
+];
+function findProviderPreset(id) {
+  if (!id) return null;
+  const normalized = id.trim().toLowerCase();
+  if (!normalized) return null;
+  return PROVIDER_PRESETS.find((preset) => preset.id === normalized) ?? null;
+}
+function normalizeBaseUrl(raw) {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) {
+    throw new FyError("usage", "API \u57FA\u5730\u5740\uFF08Base URL\uFF09\u4E0D\u80FD\u4E3A\u7A7A", {
+      hint: "\u8BF7\u8F93\u5165\u4EE5 http:// \u6216 https:// \u5F00\u5934\u7684 OpenAI \u517C\u5BB9\u63A5\u53E3\u5730\u5740\uFF0C\u4F8B\u5982 https://api.deepseek.com/v1\u3002"
+    });
   }
-  async chat(request, signal) {
-    const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
-    const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-    let response;
-    try {
-      response = await this.fetchImpl(this.baseUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          Origin: PROJECT_ORIGIN
-        },
-        body: JSON.stringify(request),
-        signal: requestSignal
-      });
-    } catch (error) {
-      if (signal?.aborted) throw new FyError("aborted", "\u8BF7\u6C42\u5DF2\u53D6\u6D88", { cause: error });
-      if (timeoutSignal.aborted) {
-        throw new FyError("timeout", `\u8BF7\u6C42\u8D85\u65F6\uFF08${Math.round(this.timeoutMs / 1e3)}s\uFF09`, {
-          hint: "\u53EF\u7528 --timeout \u8C03\u5927\u8D85\u65F6\uFF0C\u6216\u628A\u6587\u672C\u62C6\u77ED\u540E\u91CD\u8BD5\u3002",
-          cause: error
-        });
-      }
-      throw new FyError("network", `\u9879\u76EE\u7FFB\u8BD1 API \u8FDE\u63A5\u5931\u8D25\uFF1A${error instanceof Error ? error.message : String(error)}`, {
-        hint: "\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\uFF0C\u6216\u7A0D\u540E\u91CD\u8BD5\u3002",
-        cause: error
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new FyError("usage", `\u65E0\u6548\u7684 API \u57FA\u5730\u5740\uFF1A${raw}`, {
+      hint: "\u8BF7\u8F93\u5165\u5B8C\u6574 URL\uFF0C\u4F8B\u5982 https://api.openai.com/v1 \u6216 http://127.0.0.1:11434/v1\u3002"
+    });
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new FyError("usage", `\u4E0D\u652F\u6301\u7684\u534F\u8BAE\uFF1A${parsed.protocol}`, {
+      hint: "API \u57FA\u5730\u5740\u5FC5\u987B\u4EE5 http:// \u6216 https:// \u5F00\u5934\u3002"
+    });
+  }
+  return trimmed;
+}
+function firstNonEmpty(...values) {
+  for (const value of values) {
+    const trimmed = (value ?? "").trim();
+    if (trimmed) return trimmed;
+  }
+  return "";
+}
+function resolveProviderConfig(options, env) {
+  const rawProvider = firstNonEmpty(options.provider, env.FY_PROVIDER);
+  const rawBaseUrl = firstNonEmpty(options.baseUrl, env.FY_BASE_URL, env.FY_CLI_BASE_URL);
+  const explicitKey = firstNonEmpty(options.apiKey, env.FY_API_KEY);
+  if (rawProvider) {
+    const preset = findProviderPreset(rawProvider);
+    if (!preset) {
+      const validIds = PROVIDER_PRESETS.map((p) => p.id).join(" / ");
+      throw new FyError("usage", `\u672A\u77E5\u6A21\u578B\u4F9B\u5E94\u5546\uFF1A${rawProvider}`, {
+        hint: `\u53EF\u9009\u4F9B\u5E94\u5546\uFF1A${validIds}\uFF1B\u5982\u9700\u63A5\u5165\u5176\u4ED6 OpenAI \u517C\u5BB9\u670D\u52A1\u8BF7\u7528 --provider custom --base-url <URL>\u3002`
       });
     }
-    if (!response.ok) {
-      const rawBody = await response.text().catch(() => "");
-      throw new FyError(errorCodeForStatus(response.status), `\u9879\u76EE\u7FFB\u8BD1 API \u8FD4\u56DE ${response.status}${rawBody ? `\uFF1A${rawBody}` : ""}`, {
-        status: response.status,
-        hint: hintForStatus(response.status),
-        retryable: response.status === 429 || response.status >= 500
-      });
+    const baseUrlRaw = rawBaseUrl || preset.baseUrl;
+    if (!baseUrlRaw) {
+      return null;
     }
-    const rawText = await response.text();
-    let payload;
+    const baseUrl = normalizeBaseUrl(baseUrlRaw);
+    const apiKey = firstNonEmpty(explicitKey, env[preset.envKey]);
+    if (preset.requiresKey && !apiKey) {
+      return null;
+    }
+    return {
+      id: preset.id,
+      name: preset.name,
+      baseUrl,
+      apiKey,
+      requiresKey: preset.requiresKey,
+      envKey: preset.envKey
+    };
+  }
+  if (rawBaseUrl) {
+    const baseUrl = normalizeBaseUrl(rawBaseUrl);
+    const matchedPreset = PROVIDER_PRESETS.find((p) => p.baseUrl && p.baseUrl === baseUrl);
+    const apiKey = firstNonEmpty(
+      explicitKey,
+      matchedPreset ? env[matchedPreset.envKey] : void 0,
+      env.NVIDIA_API_KEY,
+      env.DEEPSEEK_API_KEY,
+      env.OPENAI_API_KEY,
+      env.SILICONFLOW_API_KEY,
+      env.OPENROUTER_API_KEY
+    );
+    if (matchedPreset) {
+      if (matchedPreset.requiresKey && !apiKey) return null;
+      return {
+        id: matchedPreset.id,
+        name: matchedPreset.name,
+        baseUrl,
+        apiKey,
+        requiresKey: matchedPreset.requiresKey,
+        envKey: matchedPreset.envKey
+      };
+    }
+    return {
+      id: "custom",
+      name: "\u81EA\u5B9A\u4E49\u4F9B\u5E94\u5546",
+      baseUrl,
+      apiKey,
+      requiresKey: false,
+      envKey: "FY_API_KEY"
+    };
+  }
+  if (explicitKey) {
+    const nvidia = PROVIDER_PRESETS[0];
+    return {
+      id: nvidia.id,
+      name: nvidia.name,
+      baseUrl: nvidia.baseUrl,
+      apiKey: explicitKey,
+      requiresKey: true,
+      envKey: "FY_API_KEY"
+    };
+  }
+  for (const preset of PROVIDER_PRESETS) {
+    if (!preset.baseUrl || !preset.requiresKey) continue;
+    const key = firstNonEmpty(env[preset.envKey]);
+    if (key) {
+      return {
+        id: preset.id,
+        name: preset.name,
+        baseUrl: preset.baseUrl,
+        apiKey: key,
+        requiresKey: preset.requiresKey,
+        envKey: preset.envKey
+      };
+    }
+  }
+  return null;
+}
+function formatEnvSetupHints(provider) {
+  const lines = [];
+  if (provider.id === "custom") {
+    lines.push(`PowerShell\uFF08\u6C38\u4E45\u751F\u6548\uFF09\uFF1Asetx FY_PROVIDER "custom"; setx FY_BASE_URL "${provider.baseUrl}"; setx FY_API_KEY "<\u4F60\u7684\u5BC6\u94A5>"`);
+    lines.push(`macOS / Linux\uFF08\u5199\u5165 ~/.zshrc\uFF09\uFF1Aexport FY_PROVIDER="custom" FY_BASE_URL="${provider.baseUrl}" FY_API_KEY="<\u4F60\u7684\u5BC6\u94A5>"`);
+  } else if (provider.id === "ollama") {
+    lines.push(`PowerShell\uFF08\u6C38\u4E45\u751F\u6548\uFF09\uFF1Asetx FY_PROVIDER "ollama"; setx FY_BASE_URL "${provider.baseUrl}"`);
+    lines.push(`macOS / Linux\uFF08\u5199\u5165 ~/.zshrc\uFF09\uFF1Aexport FY_PROVIDER="ollama" FY_BASE_URL="${provider.baseUrl}"`);
+  } else {
+    lines.push(`PowerShell\uFF08\u6C38\u4E45\u751F\u6548\uFF09\uFF1Asetx ${provider.envKey} "<\u4F60\u7684\u5BC6\u94A5>"`);
+    lines.push(`macOS / Linux\uFF08\u5199\u5165 ~/.zshrc\uFF09\uFF1Aexport ${provider.envKey}="<\u4F60\u7684\u5BC6\u94A5>"`);
+  }
+  return lines;
+}
+async function promptProviderConfig(io, options = {}) {
+  heading(io, options.headingText ?? "fy \xB7 \u9009\u62E9\u6216\u81EA\u5B9A\u4E49\u6A21\u578B\u4F9B\u5E94\u5546");
+  dim(io, "\u672C\u5DE5\u5177\u4F7F\u7528\u4F60\u81EA\u5DF1\u7684 API Key\uFF0C\u914D\u7F6E\u4EC5\u5728\u672C\u6B21\u4F1A\u8BDD\u5185\u5B58\u4E2D\u751F\u6548\uFF0C\u4E0D\u4F1A\u5199\u5165\u672C\u5730\u78C1\u76D8\u3002");
+  let presetId;
+  try {
+    presetId = await select({
+      message: "\u8BF7\u9009\u62E9\u6A21\u578B\u4F9B\u5E94\u5546\uFF08\u652F\u6301\u81EA\u5B9A\u4E49\u4EFB\u610F OpenAI \u517C\u5BB9\u63A5\u53E3\uFF09",
+      pageSize: 10,
+      choices: PROVIDER_PRESETS.map((preset2) => ({
+        name: preset2.name,
+        value: preset2.id,
+        description: preset2.description
+      }))
+    });
+  } catch {
+    return null;
+  }
+  const preset = findProviderPreset(presetId);
+  let baseUrl = preset.baseUrl;
+  if (preset.id === "custom" || preset.id === "ollama") {
     try {
-      payload = JSON.parse(rawText);
+      const entered = await input({
+        message: "\u8BF7\u8F93\u5165 OpenAI \u517C\u5BB9 API \u57FA\u5730\u5740\uFF08Base URL\uFF0C\u9700\u5305\u542B /v1\uFF09",
+        default: preset.baseUrl || "https://api.example.com/v1",
+        validate: (value) => {
+          try {
+            normalizeBaseUrl(value);
+            return true;
+          } catch (error) {
+            return error instanceof Error ? error.message : "\u65E0\u6548\u7684 URL";
+          }
+        }
+      });
+      baseUrl = normalizeBaseUrl(entered);
     } catch {
-      throw new FyError("api", "\u9879\u76EE\u7FFB\u8BD1 API \u8FD4\u56DE\u7684\u5185\u5BB9\u4E0D\u662F\u6709\u6548 JSON", {
-        hint: "\u8BF7\u68C0\u67E5 FY_CLI_PROJECT_API_URL \u6216\u7A0D\u540E\u91CD\u8BD5\u3002"
-      });
+      return null;
     }
-    const { text, finishReason } = extractContent(payload);
-    if (!text.trim()) {
-      throw new FyError("empty_response", "\u9879\u76EE\u7FFB\u8BD1 API \u8FD4\u56DE\u4E86\u7A7A\u54CD\u5E94", {
-        hint: "\u8BF7\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u7F29\u77ED\u8F93\u5165\u6587\u672C\u3002"
-      });
-    }
-    const model = payload.model;
-    return { text, finishReason, model: typeof model === "string" ? model : PROJECT_MODEL };
   }
-};
+  let apiKey = "";
+  try {
+    if (preset.requiresKey) {
+      if (preset.docsUrl) dim(io, `\u83B7\u53D6 API Key\uFF1A${preset.docsUrl}`);
+      apiKey = (await password({
+        message: `\u8BF7\u8F93\u5165 ${preset.name} API Key\uFF08\u8F93\u5165\u5185\u5BB9\u5DF2\u9690\u85CF\uFF09`,
+        mask: "*",
+        validate: (value) => value.trim() ? true : "API Key \u4E0D\u80FD\u4E3A\u7A7A"
+      })).trim();
+    } else {
+      apiKey = (await password({
+        message: `\u8BF7\u8F93\u5165 API Key\uFF08\u82E5 ${preset.name} \u65E0\u9700\u9274\u6743\u53EF\u76F4\u63A5\u56DE\u8F66\u8DF3\u8FC7\uFF09`,
+        mask: "*"
+      })).trim();
+    }
+  } catch {
+    return null;
+  }
+  const resolved = {
+    id: preset.id,
+    name: preset.name,
+    baseUrl,
+    apiKey,
+    requiresKey: preset.requiresKey,
+    envKey: preset.envKey
+  };
+  success(io, `\u5DF2\u914D\u7F6E\u672C\u6B21\u4F1A\u8BDD\u4F9B\u5E94\u5546\uFF1A${resolved.name}\uFF08${resolved.baseUrl}\uFF09`);
+  dim(io, "\u63D0\u793A\uFF1A\u5982\u9700\u4E0B\u6B21\u6253\u5F00\u514D\u624B\u52A8\u8F93\u5165\uFF0C\u53EF\u5C06\u5176\u914D\u7F6E\u4E3A\u7CFB\u7EDF\u73AF\u5883\u53D8\u91CF\uFF1A");
+  for (const hint of formatEnvSetupHints(resolved)) dim(io, `  ${hint}`);
+  info(io, "");
+  return resolved;
+}
 
 // src/report.ts
 function reportError(io, error, secrets = []) {
@@ -2489,6 +2699,38 @@ async function handleNaturalLanguage(line, ctx, signal) {
   await translateAndRecord(ctx, text, effective, signal);
 }
 
+// src/uninstall.ts
+var PACKAGE_NAME = "@haji-mi/fy-ai-cli";
+function uninstallLines(platform = process.platform) {
+  const isWin = platform === "win32";
+  return [
+    "1. \u5378\u8F7D\u5168\u5C40\u547D\u4EE4\u884C\u5DE5\u5177\uFF08\u5728\u7EC8\u7AEF\u6267\u884C\uFF09\uFF1A",
+    `   npm uninstall -g ${PACKAGE_NAME}`,
+    "",
+    "2. \u6E05\u7406\u672C\u5730\u6B8B\u7559\u76EE\u5F55\uFF08\u5982\u66FE\u4F7F\u7528\u65E7\u7248\u672C\u7F13\u5B58\uFF09\uFF1A",
+    isWin ? '   Remove-Item -Recurse -Force "$HOME\\.fy-cli" -ErrorAction SilentlyContinue' : "   rm -rf ~/.fy-cli",
+    "",
+    "3. \u5982\u66FE\u914D\u7F6E\u6C38\u4E45\u73AF\u5883\u53D8\u91CF\uFF0C\u6309\u9700\u79FB\u9664\uFF1A",
+    isWin ? "   \u5728\u300C\u7CFB\u7EDF\u5C5E\u6027 \u2192 \u73AF\u5883\u53D8\u91CF\u300D\u6216 PowerShell \u5220\u9664 FY_API_KEY / FY_BASE_URL / FY_PROVIDER / NVIDIA_API_KEY \u7B49\u53D8\u91CF\uFF0C\u7136\u540E\u91CD\u5F00\u7EC8\u7AEF\u3002" : "   \u4ECE ~/.zshrc \u6216 ~/.bashrc \u4E2D\u5220\u9664\u5BF9\u5E94\u7684 export FY_API_KEY / NVIDIA_API_KEY \u884C\uFF0C\u7136\u540E\u91CD\u65B0\u52A0\u8F7D\u7EC8\u7AEF\u3002",
+    "",
+    "4. \u9A8C\u8BC1\u5378\u8F7D\u5B8C\u6210\uFF1A",
+    "   fy --version   \uFF08\u63D0\u793A\u627E\u4E0D\u5230\u547D\u4EE4\u5373\u5DF2\u5F7B\u5E95\u5378\u8F7D\uFF09"
+  ];
+}
+async function printUninstallGuide(io, options = {}) {
+  heading(io, "fy-cli \u5378\u8F7D\u6307\u5357");
+  if (options.cleanCache) {
+    await clearPersistedState();
+    success(io, "\u5DF2\u6E05\u7406\u672C\u5730\u9057\u7559\u7F13\u5B58\u6587\u4EF6\uFF08~/.fy-cli\uFF09\u3002");
+    info(io, "");
+  }
+  for (const line of uninstallLines(options.platform)) {
+    info(io, line);
+  }
+  info(io, "");
+  dim(io, "\u8BF4\u660E\uFF1A\u672C\u5DE5\u5177\u4E0D\u4F1A\u5728\u7CFB\u7EDF\u6CE8\u518C\u8868\u6216\u5F00\u673A\u542F\u52A8\u9879\u5199\u5165\u4EFB\u4F55\u6B8B\u7559\u3002");
+}
+
 // src/commands.ts
 var HELP_LINES = [
   "\u4F7F\u7528\u539F\u5219\uFF1A\u4E0D\u5E26 / \u7684\u6240\u6709\u8F93\u5165\u4E00\u5F8B\u76F4\u63A5\u7FFB\u8BD1\uFF08\u7EDD\u4E0D\u4E0E\u6B63\u6587\u51B2\u7A81\uFF09\uFF1B\u4EE5 / \u5F00\u5934\u8868\u793A\u7ED9\u7A0B\u5E8F\u4E0B\u6307\u4EE4\u3002",
@@ -2508,18 +2750,20 @@ var HELP_LINES = [
   "  /\u4FDD\u7559\u4EE3\u7801\u548C\u53D8\u91CF\u540D\u4E0D\u7FFB\u8BD1     \u6DFB\u52A0\u4FDD\u7559\u89C4\u5219",
   "",
   "\u7CFB\u7EDF\u547D\u4EE4\uFF1A",
+  "  /provider         \u5207\u6362\u5185\u7F6E\u6216\u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9\u6A21\u578B\u4F9B\u5E94\u5546\uFF08/provider list \u67E5\u770B\u5217\u8868\uFF09",
   "  /model            \u4ECE\u672C\u6B21\u53EF\u8FDE\u901A\u6A21\u578B\u4E2D\u641C\u7D22\u5E76\u5207\u6362",
   "  /model refresh    \u91CD\u65B0\u62C9\u53D6\u5E76\u6D4B\u8BD5\u6A21\u578B\u8FDE\u901A\u6027\uFF08\u4EC5\u4FDD\u7559\u53EF\u8FDE\u901A\u6A21\u578B\uFF09",
   "  /model test       \u91CD\u65B0\u6D4B\u8BD5\u5F53\u524D\u6A21\u578B\u8FDE\u901A\u6027",
   "  /preset           \u5217\u51FA\u6587\u4F53\u9884\u8BBE",
   "  /preset <\u540D\u79F0>    \u5E94\u7528\u6587\u4F53\u9884\u8BBE",
   "  /preset save <\u540D\u79F0> \u5C06\u5F53\u524D\u6587\u4F53\u4FDD\u5B58\u4E3A\u672C\u6B21\u4F1A\u8BDD\u9884\u8BBE",
-  "  /status           \u67E5\u770B\u6A21\u578B\u3001\u65B9\u5411\u3001\u6587\u4F53\u4E0E\u53EF\u8FDE\u901A\u6A21\u578B\u72B6\u6001",
+  "  /status           \u67E5\u770B\u4F9B\u5E94\u5546\u3001\u6A21\u578B\u3001\u65B9\u5411\u3001\u6587\u4F53\u4E0E\u53EF\u8FDE\u901A\u6A21\u578B\u72B6\u6001",
   "  /clear            \u6E05\u7A7A\u5F53\u524D\u4F1A\u8BDD\u4E0A\u4E0B\u6587",
+  "  /uninstall        \u6E05\u7406\u672C\u5730\u6B8B\u7559\u7F13\u5B58\u5E76\u67E5\u770B\u5B8C\u6574\u5378\u8F7D\u65B9\u5F0F",
   "  /help             \u663E\u793A\u672C\u5E2E\u52A9",
   "  /exit             \u9000\u51FA\uFF08Ctrl+D \u540C\u6837\u9000\u51FA\uFF09",
   "",
-  "\u9690\u79C1\u4E0E\u72B6\u6001\uFF1A\u6BCF\u6B21\u7EC8\u7AEF\u542F\u52A8\u5747\u4E3A\u5168\u65B0\u72B6\u6001\uFF0C\u4E0D\u8BFB\u5199\u672C\u5730\u914D\u7F6E\u4E0E\u6A21\u578B\u7F13\u5B58\uFF1B\u539F\u6587\u4F1A\u53D1\u9001\u5230\u7FFB\u8BD1\u670D\u52A1\uFF0C\u4E2A\u4EBA API Key \u4EC5\u4ECE\u73AF\u5883\u53D8\u91CF\u8BFB\u53D6\u3002"
+  "\u9690\u79C1\u4E0E\u72B6\u6001\uFF1A\u6BCF\u6B21\u7EC8\u7AEF\u542F\u52A8\u5747\u4E3A\u5168\u65B0\u72B6\u6001\uFF0C\u4E0D\u8BFB\u5199\u672C\u5730\u914D\u7F6E\u4E0E\u6A21\u578B\u7F13\u5B58\uFF1B\u539F\u6587\u4EC5\u53D1\u5F80\u4F60\u9009\u62E9\u7684\u4F9B\u5E94\u5546\u63A5\u53E3\uFF0CAPI Key \u4E0D\u843D\u76D8\u3002"
 ];
 function applyAutoPair(prefs, firstCode, secondCode) {
   prefs.autoPair = [firstCode, secondCode];
@@ -2614,7 +2858,13 @@ async function showStatus(ctx) {
   info(io, `\u6587\u4F53\uFF1A${describeStyle(prefs.style)}`);
   info(io, `\u4FDD\u7559\u89C4\u5219\uFF1A${prefs.preserve.length === 0 ? "\u65E0" : prefs.preserve.join("\uFF1B")}`);
   info(io, `\u4F1A\u8BDD\u4E0A\u4E0B\u6587\uFF1A${session.turns.length} \u8F6E\uFF08/clear \u53EF\u6E05\u7A7A\uFF09`);
-  info(io, `API\uFF1A${ctx.apiMode === "project" ? "\u9879\u76EE\u5728\u7EBF\u7FFB\u8BD1\u670D\u52A1\uFF08\u5BC6\u94A5\u7531\u670D\u52A1\u7AEF\u7BA1\u7406\uFF09" : ctx.apiKeyPresent ? "NVIDIA API\uFF08NVIDIA_API_KEY\uFF09" : "\u672A\u914D\u7F6E"}`);
+  const provider = ctx.getProvider?.();
+  if (provider) {
+    const keyStatus = provider.hasKey ? "\u5DF2\u914D\u7F6E API Key" : provider.requiresKey ? "\u672A\u914D\u7F6E API Key" : "\u514D\u5BC6\u94A5";
+    info(io, `\u4F9B\u5E94\u5546\uFF1A${provider.name}\uFF08${provider.baseUrl} \xB7 ${keyStatus}\uFF09`);
+  } else {
+    info(io, `API\uFF1A${ctx.apiKeyPresent ? "\u5DF2\u914D\u7F6E API Key" : "\u672A\u914D\u7F6E"}`);
+  }
   info(io, `\u672C\u6B21\u53EF\u8FDE\u901A\u6A21\u578B\uFF1A${cached ? `${cached.count} \u4E2A\u6A21\u578B \xB7 ${new Date(cached.fetchedAt).toLocaleString()}` : "\u672A\u68C0\u6D4B"}`);
   dim(io, "\u4F1A\u8BDD\u72B6\u6001\uFF1A\u5168\u65B0\u7EAF\u4F1A\u8BDD\u6001\uFF08\u6BCF\u6B21\u542F\u52A8\u81EA\u52A8\u91CD\u7F6E\uFF0C\u4E0D\u8BFB\u5199\u672C\u5730\u914D\u7F6E\u4E0E\u7F13\u5B58\uFF09");
 }
@@ -2697,6 +2947,27 @@ async function handleSlashCommand(line, ctx, signal) {
       if (!selected) dim(ctx.io, "\u672A\u66F4\u6539\u6A21\u578B\u3002");
       return { exit: false };
     }
+    case "/provider":
+    case "/api": {
+      if (arg === "list") {
+        heading(ctx.io, "\u652F\u6301\u7684\u6A21\u578B\u4F9B\u5E94\u5546\uFF08OpenAI \u517C\u5BB9\uFF09");
+        for (const preset of PROVIDER_PRESETS) {
+          const urlPart = preset.baseUrl ? preset.baseUrl : "\u81EA\u5B9A\u4E49 Base URL";
+          info(ctx.io, `  ${preset.id.padEnd(12)} ${preset.name} \xB7 ${urlPart} \xB7 \u73AF\u5883\u53D8\u91CF ${preset.envKey}`);
+        }
+        dim(ctx.io, "\u76F4\u63A5\u8F93\u5165 /provider \u53EF\u5728\u5F53\u524D\u4F1A\u8BDD\u4E2D\u4EA4\u4E92\u5207\u6362\u6216\u81EA\u5B9A\u4E49\u4F9B\u5E94\u5546\u3002");
+        return { exit: false };
+      }
+      if (!ctx.switchProvider) {
+        warn(ctx.io, "\u5F53\u524D\u4E0A\u4E0B\u6587\u4E0D\u652F\u6301\u4EA4\u4E92\u5207\u6362\u4F9B\u5E94\u5546\u3002");
+        return { exit: false };
+      }
+      await ctx.switchProvider();
+      return { exit: false };
+    }
+    case "/uninstall":
+      await printUninstallGuide(ctx.io, { cleanCache: true });
+      return { exit: false };
     default: {
       const body = trimmed.slice(1).trim();
       const slashIntent = parseSlashIntent(body);
@@ -2733,7 +3004,7 @@ function formatPrompt(prefs) {
 }
 async function runRepl(deps) {
   const io = deps.io;
-  const input = deps.input ?? process.stdin;
+  const input2 = deps.input ?? process.stdin;
   const pasteWindow = deps.pasteWindowMs ?? 25;
   const secrets = deps.secrets ?? [];
   const turnCtx = {
@@ -2756,13 +3027,14 @@ async function runRepl(deps) {
     deps.session.prefs.targetLanguage,
     deps.session.prefs.autoPair
   );
-  heading(io, "fy \xB7 NVIDIA AI \u7FFB\u8BD1");
+  const providerName = commandCtx.getProvider?.().name;
+  heading(io, providerName ? `fy \xB7 AI \u7FFB\u8BD1\uFF08${providerName}\uFF09` : "fy \xB7 AI \u7FFB\u8BD1");
   info(io, `\u6A21\u578B\uFF1A${currentModel ?? "\u672A\u9009\u62E9"}${latencyText}${poolText} \xB7 \u5F53\u524D\u65B9\u5411\uFF1A${directionText}`);
-  dim(io, "\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u4E0D\u5E26 / \u76F4\u63A5\u7FFB\u8BD1\uFF0C\u52A0 / \u4E0B\u6307\u4EE4\uFF08\u5982 /\u6C49\u8BD1\u82F1\u3001/\u82F1\u8BD1\u6C49\u3001/\u4E2D\u82F1\u4E92\u8BD1\u3001/\u518D\u6B63\u5F0F\u4E00\u70B9\u3001/\u6DA6\u8272\u3001/help\uFF09");
+  dim(io, "\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u4E0D\u5E26 / \u76F4\u63A5\u7FFB\u8BD1\uFF0C\u52A0 / \u4E0B\u6307\u4EE4\uFF08/\u6C49\u8BD1\u82F1\u3001/\u82F1\u8BD1\u6C49\u3001/\u4E2D\u82F1\u4E92\u8BD1\u3001/provider\u3001/uninstall\u3001/help\uFF09");
   sessionDivider(io);
   info(io, "");
   const rl = readline.createInterface({
-    input,
+    input: input2,
     output: io.stderr,
     terminal: io.isTTY,
     prompt: formatPrompt(deps.session.prefs)
@@ -2819,7 +3091,7 @@ async function runRepl(deps) {
       if (timer) clearTimeout(timer);
       process.removeListener("SIGINT", onSigint);
       rl.close();
-      input.pause?.();
+      input2.pause?.();
       resolve2(code2);
     }
     function flush() {
@@ -3110,7 +3382,7 @@ function parsePositiveInt(value, fallback, min, max, flag) {
 }
 function buildProgram(io) {
   const program = new Command();
-  program.name("fy").description("\u4F1A\u8BDD\u5F0F AI \u7FFB\u8BD1\u5DE5\u5177\uFF08NVIDIA Build / NIM\uFF09").version(VERSION, "-V, --version", "\u663E\u793A\u7248\u672C\u53F7").argument("[instruction...]", "\u9996\u6761\u6307\u4EE4\u6216\u5F85\u7FFB\u8BD1\u6587\u672C").option("-p, --print", "\u975E\u4EA4\u4E92\u6A21\u5F0F\uFF1A\u8F93\u51FA\u8BD1\u6587\u540E\u9000\u51FA\uFF0C\u9002\u5408\u811A\u672C\u4E0E\u7BA1\u9053").option("-t, --to <language>", "\u76EE\u6807\u8BED\u8A00\uFF08\u540D\u79F0\u6216\u4EE3\u7801\uFF0C\u5982 \u65E5\u8BED / ja\uFF09").option("-f, --from <language>", "\u6E90\u8BED\u8A00\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF0C\u53EF\u7528 auto\uFF09").option("-m, --model <id>", "\u6307\u5B9A\u6A21\u578B ID").option("--base-url <url>", "API \u57FA\u5730\u5740\uFF08\u9ED8\u8BA4\u4F7F\u7528\u9879\u76EE\u5728\u7EBF API\uFF09").option("--timeout <ms>", "\u5355\u6B21\u8BF7\u6C42\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 120000\uFF09").option("--refresh-models", "\u517C\u5BB9\u9009\u9879\uFF08\u4EA4\u4E92\u542F\u52A8\u9ED8\u8BA4\u5B9E\u65F6\u62C9\u53D6\u5E76\u68C0\u6D4B\u53EF\u8FDE\u901A\u6A21\u578B\uFF09").option("-i, --input <file>", "\u8F93\u5165\u6587\u4EF6\uFF08\u4E5F\u53EF\u7528 @\u6587\u4EF6\u8DEF\u5F84\uFF09").option("-o, --output <file>", "\u8F93\u51FA\u6587\u4EF6\uFF08\u9ED8\u8BA4\u53E6\u5B58\u4E3A <\u539F\u540D>.<\u76EE\u6807\u8BED\u8A00><\u6269\u5C55\u540D>\uFF09").option("--glossary <file>", "\u672F\u8BED\u8868 JSON \u6587\u4EF6").option("--preset <name>", "\u6587\u4F53\u9884\u8BBE\uFF1Aformal / casual / literal / natural / concise \u6216\u81EA\u5B9A\u4E49\u9884\u8BBE").option("--concurrency <n>", "\u6587\u4EF6\u7FFB\u8BD1\u5E76\u53D1\u6570\uFF0C1\u20138\uFF08\u9ED8\u8BA4 3\uFF09").option("--chunk-chars <n>", "\u957F\u6587\u672C\u5206\u7247\u5B57\u7B26\u9884\u7B97\uFF08\u9ED8\u8BA4 4000\uFF09").option("--resume", "\u4ECE\u8F93\u51FA\u6587\u4EF6\u65C1\u7684\u68C0\u67E5\u70B9\u65AD\u70B9\u7EED\u8DD1").option("--review", "\u7FFB\u8BD1\u5B8C\u6210\u540E\u8FDB\u884C\u53EF\u9009\u4E8C\u6B21\u5BA1\u6821").option("--report <file>", "\u5C06\u8D28\u91CF\u62A5\u544A\u5199\u5165 JSON \u6587\u4EF6").option("--overwrite", "\u660E\u786E\u786E\u8BA4\u8986\u76D6\u5DF2\u5B58\u5728\u7684\u8F93\u51FA\u6587\u4EF6").helpOption("-h, --help", "\u663E\u793A\u5E2E\u52A9").allowExcessArguments(false).exitOverride();
+  program.name("fy").description("\u4F1A\u8BDD\u5F0F AI \u7FFB\u8BD1\u547D\u4EE4\u884C\u5DE5\u5177\uFF08\u652F\u6301\u81EA\u5B9A\u4E49\u4EFB\u610F OpenAI \u517C\u5BB9\u4F9B\u5E94\u5546\uFF09").version(VERSION, "-V, --version", "\u663E\u793A\u7248\u672C\u53F7").argument("[instruction...]", "\u9996\u6761\u6307\u4EE4\u6216\u5F85\u7FFB\u8BD1\u6587\u672C").option("-p, --print", "\u975E\u4EA4\u4E92\u6A21\u5F0F\uFF1A\u8F93\u51FA\u8BD1\u6587\u540E\u9000\u51FA\uFF0C\u9002\u5408\u811A\u672C\u4E0E\u7BA1\u9053").option("-t, --to <language>", "\u76EE\u6807\u8BED\u8A00\uFF08\u540D\u79F0\u6216\u4EE3\u7801\uFF0C\u5982 \u65E5\u8BED / ja\uFF09").option("-f, --from <language>", "\u6E90\u8BED\u8A00\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF0C\u53EF\u7528 auto\uFF09").option("-m, --model <id>", "\u6307\u5B9A\u6A21\u578B ID").option("--provider <name>", "\u6A21\u578B\u4F9B\u5E94\u5546\uFF1Anvidia / deepseek / openai / siliconflow / openrouter / ollama / custom").option("--base-url <url>", "\u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9 API \u57FA\u5730\u5740\uFF08Base URL\uFF09").option("--api-key <key>", "\u672C\u6B21\u4F7F\u7528\u7684 API Key\uFF08\u4E0D\u843D\u76D8\uFF1B\u5EFA\u8BAE\u4F18\u5148\u901A\u8FC7\u73AF\u5883\u53D8\u91CF\u914D\u7F6E\uFF09").option("--timeout <ms>", "\u5355\u6B21\u8BF7\u6C42\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 120000\uFF09").option("--refresh-models", "\u517C\u5BB9\u9009\u9879\uFF08\u4EA4\u4E92\u542F\u52A8\u9ED8\u8BA4\u5B9E\u65F6\u62C9\u53D6\u5E76\u68C0\u6D4B\u53EF\u8FDE\u901A\u6A21\u578B\uFF09").option("--uninstall", "\u6E05\u7406\u672C\u5730\u6B8B\u7559\u7F13\u5B58\u5E76\u663E\u793A\u5B8C\u6574\u5378\u8F7D\u65B9\u6CD5").option("-i, --input <file>", "\u8F93\u5165\u6587\u4EF6\uFF08\u4E5F\u53EF\u7528 @\u6587\u4EF6\u8DEF\u5F84\uFF09").option("-o, --output <file>", "\u8F93\u51FA\u6587\u4EF6\uFF08\u9ED8\u8BA4\u53E6\u5B58\u4E3A <\u539F\u540D>.<\u76EE\u6807\u8BED\u8A00><\u6269\u5C55\u540D>\uFF09").option("--glossary <file>", "\u672F\u8BED\u8868 JSON \u6587\u4EF6").option("--preset <name>", "\u6587\u4F53\u9884\u8BBE\uFF1Aformal / casual / literal / natural / concise \u6216\u81EA\u5B9A\u4E49\u9884\u8BBE").option("--concurrency <n>", "\u6587\u4EF6\u7FFB\u8BD1\u5E76\u53D1\u6570\uFF0C1\u20138\uFF08\u9ED8\u8BA4 3\uFF09").option("--chunk-chars <n>", "\u957F\u6587\u672C\u5206\u7247\u5B57\u7B26\u9884\u7B97\uFF08\u9ED8\u8BA4 4000\uFF09").option("--resume", "\u4ECE\u8F93\u51FA\u6587\u4EF6\u65C1\u7684\u68C0\u67E5\u70B9\u65AD\u70B9\u7EED\u8DD1").option("--review", "\u7FFB\u8BD1\u5B8C\u6210\u540E\u8FDB\u884C\u53EF\u9009\u4E8C\u6B21\u5BA1\u6821").option("--report <file>", "\u5C06\u8D28\u91CF\u62A5\u544A\u5199\u5165 JSON \u6587\u4EF6").option("--overwrite", "\u660E\u786E\u786E\u8BA4\u8986\u76D6\u5DF2\u5B58\u5728\u7684\u8F93\u51FA\u6587\u4EF6").helpOption("-h, --help", "\u663E\u793A\u5E2E\u52A9").allowExcessArguments(false).exitOverride();
   program.configureOutput({
     writeOut: (text) => io.stdout.write(text),
     writeErr: (text) => io.stderr.write(text)
@@ -3181,6 +3453,28 @@ function applySettingsIntent(prefs, instruction) {
     default:
       return { prefs, message: "", persist: false, needsContext: false };
   }
+}
+function createClientsForProvider(provider, io, deps, timeoutMs, probeTimeoutMs) {
+  const allowEmptyKey = !provider.requiresKey;
+  const client = new NvidiaClient({
+    apiKey: provider.apiKey,
+    baseUrl: provider.baseUrl,
+    providerName: provider.name,
+    allowEmptyKey,
+    fetchImpl: deps.fetchImpl,
+    timeoutMs,
+    onRetry: (event) => dim(io, `\u7B2C ${event.attempt} \u6B21\u91CD\u8BD5\uFF08${event.delayMs}ms \u540E\uFF09\uFF1A${event.reason}`)
+  });
+  const probeClient = new NvidiaClient({
+    apiKey: provider.apiKey,
+    baseUrl: provider.baseUrl,
+    providerName: provider.name,
+    allowEmptyKey,
+    fetchImpl: deps.fetchImpl,
+    timeoutMs: probeTimeoutMs,
+    retry: { maxRetries: 0 }
+  });
+  return { client, probeClient };
 }
 async function runFileTranslation(io, deps, prefs, client, inputPath, options, signal) {
   assertModelSelected(prefs.model);
@@ -3258,7 +3552,7 @@ async function runPrintMode(io, deps, prefs, client, instruction, options) {
       settingsMessage = applied.message;
       if (applied.needsContext && !stdinText.trim()) {
         throw new FyError("usage", "\u975E\u4EA4\u4E92\u6A21\u5F0F\u6CA1\u6709\u53EF\u4FEE\u6539\u7684\u4F1A\u8BDD\u4E0A\u4E0B\u6587", {
-          hint: '\u76F4\u63A5\u63D0\u4F9B\u5F85\u7FFB\u8BD1\u6587\u672C\uFF0C\u4F8B\u5982 fy -p "Hello" -t zh\u3002'
+          hint: '\u76F4\u63A5\u63D0\u4F9B\u5F85\u7FFB\u8BD1\u6587\u672C\uFF0C\u4F8B\u5982 fy -p "Hello" -t zh -m <\u6A21\u578BID>\u3002'
         });
       }
     }
@@ -3269,7 +3563,7 @@ async function runPrintMode(io, deps, prefs, client, instruction, options) {
       return 0;
     }
     throw new FyError("usage", "\u6CA1\u6709\u53EF\u7FFB\u8BD1\u7684\u8F93\u5165", {
-      hint: '\u7528\u6CD5\uFF1Afy -p "\u5F85\u7FFB\u8BD1\u6587\u672C"\uFF0C\u6216 echo "Hello" | fy -p -t zh\u3002'
+      hint: '\u7528\u6CD5\uFF1Afy -p "\u5F85\u7FFB\u8BD1\u6587\u672C" -m <\u6A21\u578BID>\uFF0C\u6216 echo "Hello" | fy -p -t zh -m <\u6A21\u578BID>\u3002'
     });
   }
   assertModelSelected(effective.model);
@@ -3290,8 +3584,10 @@ async function main(deps) {
   const stdoutIsTTY = Boolean(deps.stdout.isTTY);
   const interactive = deps.interactiveOverride ?? (stdinIsTTY && stdoutIsTTY);
   const io = createIO(deps.stdout, deps.stderr, interactive);
-  const apiKey = (deps.env.NVIDIA_API_KEY ?? "").trim();
-  const projectMode = !apiKey;
+  const secrets = [];
+  const registerSecret = (key) => {
+    if (key && !secrets.includes(key)) secrets.push(key);
+  };
   let options;
   let instruction;
   try {
@@ -3301,8 +3597,12 @@ async function main(deps) {
     instruction = program.args.join(" ").trim();
   } catch (error) {
     if (error instanceof CommanderError) return error.exitCode === 0 ? 0 : 2;
-    reportError(io, error, [apiKey]);
+    reportError(io, error, secrets);
     return exitCodeFor(error);
+  }
+  if (options.uninstall) {
+    await printUninstallGuide(io, { cleanCache: true });
+    return 0;
   }
   try {
     const prefs = createFreshPreferences();
@@ -3321,51 +3621,61 @@ async function main(deps) {
     }
     if (options.glossary) prefs.glossary = mergeGlossary(prefs.glossary ?? {}, await loadGlossary(options.glossary));
     if (options.review) prefs.review = true;
-    if (projectMode) {
-      prefs.model = PROJECT_MODEL;
-      prefs.onboarded = true;
-    }
     const printMode = Boolean(options.print) || !stdinIsTTY || Boolean(options.input);
     const timeoutMs = parseTimeout(options.timeout ?? deps.env.FY_CLI_TIMEOUT_MS);
-    const baseUrl = projectMode ? options.baseUrl ?? deps.env.FY_CLI_PROJECT_API_URL ?? PROJECT_API_URL : options.baseUrl ?? deps.env.FY_CLI_BASE_URL ?? DEFAULT_BASE_URL;
-    const client = projectMode ? new ProjectClient({
-      baseUrl,
-      fetchImpl: deps.fetchImpl,
-      timeoutMs
-    }) : new NvidiaClient({
-      apiKey,
-      baseUrl,
-      fetchImpl: deps.fetchImpl,
-      timeoutMs,
-      onRetry: (event) => dim(io, `\u7B2C ${event.attempt} \u6B21\u91CD\u8BD5\uFF08${event.delayMs}ms \u540E\uFF09\uFF1A${event.reason}`)
-    });
-    if (printMode) return await runPrintMode(io, deps, prefs, client, instruction, options);
+    const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
+    const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
+    let activeProvider = resolveProviderConfig(
+      {
+        provider: options.provider,
+        baseUrl: options.baseUrl,
+        apiKey: options.apiKey
+      },
+      deps.env
+    );
+    if (activeProvider?.apiKey) registerSecret(activeProvider.apiKey);
+    if (printMode) {
+      if (!activeProvider) {
+        throw new FyError("config", "\u672A\u914D\u7F6E API Key \u6216\u6A21\u578B\u4F9B\u5E94\u5546", {
+          hint: "\u8BF7\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF\uFF08\u5982 NVIDIA_API_KEY / DEEPSEEK_API_KEY / OPENAI_API_KEY\uFF0C\u6216\u81EA\u5B9A\u4E49 FY_BASE_URL + FY_API_KEY\uFF09\uFF0C\u6216\u76F4\u63A5\u8FD0\u884C fy \u8FDB\u5165\u4EA4\u4E92\u5F0F\u914D\u7F6E\u3002"
+        });
+      }
+      const { client } = createClientsForProvider(activeProvider, io, deps, timeoutMs, probeTimeoutMs);
+      return await runPrintMode(io, deps, prefs, client, instruction, options);
+    }
     if (!options.to && !options.from) {
       prefs.autoPair = ["zh", "en"];
     }
     clearScreen(io);
     await clearPersistedState();
-    const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
-    const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
-    const probeClient = projectMode ? new ProjectClient({
-      baseUrl,
-      fetchImpl: deps.fetchImpl,
-      timeoutMs: probeTimeoutMs
-    }) : new NvidiaClient({
-      apiKey,
-      baseUrl,
-      fetchImpl: deps.fetchImpl,
-      timeoutMs: probeTimeoutMs,
-      retry: { maxRetries: 0 }
-    });
-    const catalog = new ModelCatalog(client, { persist: false });
+    const promptProviderFn = deps.promptProviderImpl ?? promptProviderConfig;
+    if (!activeProvider) {
+      activeProvider = await promptProviderFn(io);
+      if (!activeProvider) {
+        throw new FyError("config", "\u672A\u5B8C\u6210\u4F9B\u5E94\u5546\u914D\u7F6E", {
+          hint: "\u91CD\u65B0\u8FD0\u884C fy \u9009\u62E9\u6216\u81EA\u5B9A\u4E49\u4F9B\u5E94\u5546\uFF0C\u6216\u5148\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF\uFF08\u5982 NVIDIA_API_KEY / DEEPSEEK_API_KEY / FY_BASE_URL + FY_API_KEY\uFF09\u3002"
+        });
+      }
+      if (activeProvider.apiKey) registerSecret(activeProvider.apiKey);
+    }
+    let currentProvider = activeProvider;
+    let clients = createClientsForProvider(currentProvider, io, deps, timeoutMs, probeTimeoutMs);
+    const dynamicClient = {
+      listModels: (signal) => clients.client.listModels(signal),
+      chat: (request, signal) => clients.client.chat(request, signal)
+    };
+    const dynamicProbeClient = {
+      listModels: (signal) => clients.probeClient.listModels(signal),
+      chat: (request, signal) => clients.probeClient.chat(request, signal)
+    };
+    const catalog = new ModelCatalog(dynamicClient, { persist: false });
     const probes = new ProbeStore({ persist: false });
     const savePrefs = async (_next) => {
     };
     const selectorDeps = {
       io,
-      client,
-      probeClient,
+      client: dynamicClient,
+      probeClient: dynamicProbeClient,
       catalog,
       probes,
       prefs,
@@ -3374,32 +3684,34 @@ async function main(deps) {
       probeConcurrency,
       probeTimeoutMs
     };
-    const probeAbort = new AbortController();
-    const onProbeSigint = () => {
-      probeAbort.abort();
+    const runStartupProbe = async (targetExplicitModel) => {
+      const probeAbort = new AbortController();
+      const onProbeSigint = () => {
+        probeAbort.abort();
+      };
+      process.on("SIGINT", onProbeSigint);
+      try {
+        return await probeAndFilterModels(selectorDeps, {
+          signal: probeAbort.signal,
+          extraModels: targetExplicitModel ? [targetExplicitModel] : void 0
+        });
+      } finally {
+        process.removeListener("SIGINT", onProbeSigint);
+      }
     };
-    process.on("SIGINT", onProbeSigint);
-    let discovery;
-    try {
-      discovery = await probeAndFilterModels(selectorDeps, {
-        signal: probeAbort.signal,
-        extraModels: !projectMode && explicitModel ? [explicitModel] : void 0
-      });
-    } finally {
-      process.removeListener("SIGINT", onProbeSigint);
-    }
+    const discovery = await runStartupProbe(explicitModel);
     if (discovery.reachable.length === 0) {
       if (discovery.authError) {
         throw new FyError("auth", discovery.authError, {
           status: 401,
-          hint: "API Key \u65E0\u6548\u6216\u5DF2\u8FC7\u671F\u3002\u8BF7\u91CD\u65B0\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF NVIDIA_API_KEY\u3002"
+          hint: `API Key \u65E0\u6548\u6216\u5DF2\u8FC7\u671F\u3002\u8BF7\u68C0\u67E5 ${currentProvider.name} \u7684\u5BC6\u94A5\u914D\u7F6E\uFF08${currentProvider.envKey}\uFF09\u3002`
         });
       }
-      throw new FyError("model", projectMode ? "\u9879\u76EE\u5728\u7EBF\u7FFB\u8BD1\u6A21\u578B\u5F53\u524D\u4E0D\u53EF\u8FDE\u901A" : "\u672A\u68C0\u6D4B\u5230\u4EFB\u4F55\u53EF\u8FDE\u901A\u6A21\u578B", {
-        hint: projectMode ? "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u540E\u91CD\u8BD5\uFF0C\u6216\u8BBE\u7F6E NVIDIA_API_KEY \u76F4\u8FDE NVIDIA Build\u3002" : "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u3001\u4EE3\u7406\u8BBE\u7F6E\u6216 NVIDIA_API_KEY \u6743\u9650\u540E\u91CD\u8BD5\u3002"
+      throw new FyError("model", `\u672A\u4ECE ${currentProvider.name} \u68C0\u6D4B\u5230\u4EFB\u4F55\u53EF\u8FDE\u901A\u6A21\u578B`, {
+        hint: "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u3001\u4EE3\u7406\u8BBE\u7F6E\u3001Base URL \u6216 API Key \u6743\u9650\u540E\u91CD\u8BD5\u3002"
       });
     }
-    if (!projectMode && explicitModel) {
+    if (explicitModel) {
       const matched = discovery.reachable.find((entry) => entry.model.id === explicitModel);
       if (!matched) {
         const failed = discovery.records[explicitModel];
@@ -3425,19 +3737,62 @@ async function main(deps) {
       probes,
       selectModel: (selectOptions) => selectModelFn(selectorDeps, selectOptions),
       retestModel: () => retestCurrentModel(selectorDeps),
-      apiKeyPresent: !projectMode,
-      apiMode: projectMode ? "project" : "nvidia",
+      apiKeyPresent: Boolean(currentProvider.apiKey),
+      getProvider: () => ({
+        id: currentProvider.id,
+        name: currentProvider.name,
+        baseUrl: currentProvider.baseUrl,
+        hasKey: Boolean(currentProvider.apiKey),
+        requiresKey: currentProvider.requiresKey
+      }),
+      switchProvider: async () => {
+        const nextProvider = await promptProviderFn(io, { headingText: "fy \xB7 \u5207\u6362\u6216\u81EA\u5B9A\u4E49\u6A21\u578B\u4F9B\u5E94\u5546" });
+        if (!nextProvider) {
+          dim(io, "\u5DF2\u53D6\u6D88\u5207\u6362\u4F9B\u5E94\u5546\u3002");
+          return false;
+        }
+        if (nextProvider.apiKey) registerSecret(nextProvider.apiKey);
+        const prevProvider = currentProvider;
+        const prevClients = clients;
+        const prevModels = catalog.current();
+        const prevRecords = await probes.all();
+        currentProvider = nextProvider;
+        clients = createClientsForProvider(nextProvider, io, deps, timeoutMs, probeTimeoutMs);
+        try {
+          const nextDiscovery = await runStartupProbe(null);
+          if (nextDiscovery.reachable.length === 0) {
+            warn(io, `\u672A\u4ECE ${nextProvider.name} \u68C0\u6D4B\u5230\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u5DF2\u4FDD\u6301\u539F\u4F9B\u5E94\u5546\uFF08${prevProvider.name}\uFF09\u3002`);
+            currentProvider = prevProvider;
+            clients = prevClients;
+            catalog.setModels(prevModels);
+            await probes.replaceAll(prevRecords);
+            return false;
+          }
+          const fastest = nextDiscovery.reachable[0]?.model.id ?? null;
+          session.prefs.model = fastest;
+          success(io, `\u5DF2\u5207\u6362\u4F9B\u5E94\u5546\u4E3A ${nextProvider.name}\uFF0C\u5F53\u524D\u6A21\u578B\uFF1A${fastest ?? "\u672A\u9009\u62E9"}`);
+          return true;
+        } catch (error) {
+          currentProvider = prevProvider;
+          clients = prevClients;
+          catalog.setModels(prevModels);
+          await probes.replaceAll(prevRecords);
+          reportError(io, error, secrets);
+          warn(io, `\u5207\u6362\u4F9B\u5E94\u5546\u5931\u8D25\uFF0C\u5DF2\u6062\u590D\u539F\u4F9B\u5E94\u5546\uFF08${prevProvider.name}\uFF09\u3002`);
+          return false;
+        }
+      },
       savePrefs
     };
     return await runRepl({
       io,
       session,
-      service: new TranslationService(client),
+      service: new TranslationService(dynamicClient),
       commands,
       savePrefs,
       input: deps.stdin,
       initialText: instruction || void 0,
-      secrets: apiKey ? [apiKey] : [],
+      secrets,
       translateFile: async (refs, fileInstruction, signal) => {
         if (refs.length > 1) {
           throw new FyError("usage", "\u4E00\u6B21\u53EA\u80FD\u7FFB\u8BD1\u4E00\u4E2A\u6587\u4EF6", { hint: "\u8BF7\u9010\u4E2A\u6587\u4EF6\u8FD0\u884C fy\u3002" });
@@ -3452,11 +3807,11 @@ async function main(deps) {
           const applied = applySettingsIntent(session.prefs, fileInstruction);
           Object.assign(session.prefs, applied.prefs);
         }
-        await runFileTranslation(io, deps, session.prefs, client, refs[0].path, options, signal);
+        await runFileTranslation(io, deps, session.prefs, dynamicClient, refs[0].path, options, signal);
       }
     });
   } catch (error) {
-    reportError(io, error, [apiKey]);
+    reportError(io, error, secrets);
     return exitCodeFor(error);
   }
 }

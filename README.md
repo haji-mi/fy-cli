@@ -1,276 +1,365 @@
 # fy-cli
 
-会话式 AI 翻译命令行工具，默认通过项目在线 API 使用 NVIDIA Build / NIM，也支持使用个人 NVIDIA Key 直连。像用 Claude Code 一样用翻译：运行 `fy` 进入会话，直接输入文本即可翻译，用自然语言继续修改。
+会话式 AI 翻译命令行工具（终端里的轻量翻译工作台）：打开终端输入 `fy`，自动检测模型连通性并选用最快模型，进入默认「中⇄英」自动互译会话。**不带 `/` 的输入一律直接翻译，加 `/` 给程序下指令**，原文与译文、不同轮次之间清晰分区。
 
-首版专注翻译，不做通用聊天、Shell Agent 或多 Provider 平台。阶段二已支持文件翻译、长文本切分、内容保护、术语表、文体预设、有界并发、断点续跑、二次审校和质量报告。
+> **重要说明（自带 API Key）**：本项目**不内置**任何作者的私人 API Key，也不经过第三方中转代理。所有翻译请求均直接从你的电脑发往你选择的模型供应商（支持 NVIDIA Build、DeepSeek、OpenAI、硅基流动、OpenRouter、本地 Ollama 以及任意 OpenAI 兼容的自定义供应商）。
 
-## 安装
+---
 
-直接安装 GitHub 上的最新版本：
+## 一、环境依赖（纯新电脑从零开始）
+
+如果你是一台全新的电脑，只需安装 **1 个前置软件**：
+
+| 依赖项 | 最低要求 | 说明 |
+| --- | --- | --- |
+| **Node.js** | `>= 20.11.0`（推荐 22 / 24 LTS） | 安装 Node.js 时会自动附带 `npm` 命令 |
+| Git | **不需要** | 使用下方 GitHub 压缩包方式安装，无需额外装 Git |
+
+### 1.1 检查电脑是否已经装过 Node.js
+
+- **Windows**：按 `Win + X`，点击 **终端**（或搜索打开 **PowerShell**）
+- **macOS**：按 `Cmd + 空格`，搜索打开 **终端（Terminal）**
+- **Linux**：打开系统终端
+
+输入下面两条命令并回车：
+
+```bash
+node -v
+npm -v
+```
+
+如果输出类似 `v22.x.x`（版本号 `>= 20.11`）和 `10.x.x`，说明环境已就绪，可以直接跳到 **[二、安装 fy-cli](#二安装-fy-cli)**。
+
+### 1.2 纯新电脑安装 Node.js
+
+#### Windows（二选一）
+
+- **方式 A（推荐小白，图形化安装包）**：
+  1. 打开 Node.js 官网：<https://nodejs.org/>
+  2. 点击下载 **LTS（长期支持版）** 的 `.msi` 安装包；
+  3. 双击运行，一路点击 **Next（下一步）** 保持默认选项完成安装；
+  4. **关闭并重新打开**终端，输入 `node -v` 看到版本号即成功。
+- **方式 B（命令行一行装）**：
+  ```powershell
+  winget install OpenJS.NodeJS.LTS
+  ```
+  安装完成后**重开终端**，运行 `node -v` 确认。
+
+#### macOS（二选一）
+
+- **方式 A（图形化安装包）**：打开 <https://nodejs.org/> 下载 **LTS** 版本的 `.pkg` 安装包，双击完成安装后重开终端。
+- **方式 B（Homebrew）**：
+  ```bash
+  brew install node
+  ```
+
+#### Linux（Ubuntu / Debian 示例）
+
+```bash
+# 推荐使用 nvm 安装 Node.js 22 LTS
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
+source ~/.bashrc
+nvm install 22
+node -v
+```
+
+---
+
+## 二、安装 fy-cli
+
+在终端执行这一行命令（直接从 GitHub 安装最新版本，不需要 Git）：
 
 ```bash
 npm install -g https://github.com/haji-mi/fy-cli/archive/refs/heads/master.tar.gz
 ```
 
-要求 Node.js >= 20.11（推荐 Node 24）。
-
-## API 模式
-
-默认使用本项目的在线翻译 API，NVIDIA Key 由服务端管理，本地无需配置密钥。
-
-可选：设置 `NVIDIA_API_KEY` 后，CLI 会改为直连 NVIDIA Build / NIM：
-
-1. 打开 <https://build.nvidia.com>，进入任意模型页面点击 **Get API Key**。
-2. 设置环境变量：
+安装完成后验证是否成功：
 
 ```bash
-# Git Bash / macOS / Linux
-export NVIDIA_API_KEY="nvapi-..."
-
-# PowerShell（当前窗口）
-$env:NVIDIA_API_KEY = "nvapi-..."
-
-# Windows 永久生效（需重开终端）
-setx NVIDIA_API_KEY "nvapi-..."
+fy --version
 ```
 
-每次从终端运行 `fy` 拉起交互会话时，都会先清屏并清理旧的本地状态缓存，以全新会话状态启动：实时检测模型连通性，只保留可连通模型，并自动选用延迟最低（最快）的模型直接进入会话。
+看到版本号（如 `0.5.0`）即表示安装成功！
 
-## 使用
+### 安装常见小白排坑
+
+- **Windows PowerShell 提示「无法加载文件 `fy.ps1`，因为在此系统上禁止运行脚本」**：
+  在 PowerShell 中执行一次下面这行命令即可放行当前用户的本地脚本，然后再运行 `fy --version`：
+  ```powershell
+  Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+  ```
+- **macOS / Linux 提示权限不足（`EACCES`）**：
+  给全局安装命令前加 `sudo`，或改用 `nvm` 管理的 Node.js：
+  ```bash
+  sudo npm install -g https://github.com/haji-mi/fy-cli/archive/refs/heads/master.tar.gz
+  ```
+- **下载 GitHub 压缩包超时**：
+  如本机开启了代理，确认终端已配置 `HTTP_PROXY` / `HTTPS_PROXY` 环境变量后再重试。
+
+---
+
+## 三、配置你的 API / 自定义供应商
+
+### 方式 1：最简单（无需先配环境变量，直接启动引导）
+
+直接运行：
 
 ```bash
-fy                          # 进入交互会话
-fy "把这段话翻译成中文"      # 执行首条指令，然后留在会话
-fy -p "把 Hello 翻译成中文"  # 一次性输出，供脚本使用
-echo "Hello" | fy -p -t zh  # 管道模式
-fy -i README.md -t en       # 翻译文件，默认另存为 README.en.md
-fy @doc.md -o doc.en.md --glossary glossary.json --preset formal --review --report report.json
-fy -i long.txt --concurrency 3 --chunk-chars 4000 --resume
+fy
 ```
 
-交互示例（默认开启「中⇄英」自动互译；**不带 `/` 一律直接翻译，加 `/` 下指令**，永不与正文冲突）：
+程序检测到未配置环境变量时，会自动弹出交互引导：
+1. 上下键选择供应商（内置 6 个常用供应商 + **自定义 OpenAI 兼容供应商**）；
+2. 如选自定义或 Ollama，输入/确认接口基地址（Base URL，需包含 `/v1`）；
+3. 输入你的 API Key（输入内容自动隐藏，不写磁盘，仅本次会话生效）；
+4. 引导结束后会自动给出可直接复制的环境变量命令，方便你下次免手动输入。
+
+### 方式 2：推荐（配一次环境变量，以后每次敲 `fy` 直接用）
+
+#### 支持的内置供应商与自定义供应商
+
+| 供应商 ID (`--provider`) | 名称 | 默认 Base URL | 对应环境变量 | 说明 |
+| --- | --- | --- | --- | --- |
+| `nvidia` | NVIDIA Build / NIM | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` | 免费注册领 Key：<https://build.nvidia.com> |
+| `deepseek` | DeepSeek | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` | 中英互译质量优秀：<https://platform.deepseek.com> |
+| `openai` | OpenAI | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 官方接口：<https://platform.openai.com/api-keys> |
+| `siliconflow` | 硅基流动 SiliconFlow | `https://api.siliconflow.cn/v1` | `SILICONFLOW_API_KEY` | 国内直连稳定：<https://cloud.siliconflow.cn> |
+| `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | 聚合全球主流模型：<https://openrouter.ai/keys> |
+| `ollama` | Ollama（本地模型） | `http://127.0.0.1:11434/v1` | 免 Key | 本地离线运行：<https://ollama.com> |
+| `custom` | **自定义供应商** | 任意 OpenAI 兼容地址 | `FY_BASE_URL` + `FY_API_KEY` | 接入任意第三方中转 / 自建 vLLM / LM Studio / OneAPI |
+
+#### A. 配置内置供应商（以免费的 NVIDIA Build 或 DeepSeek 为例）
+
+**Windows PowerShell：**
+
+```powershell
+# 仅当前终端窗口有效
+$env:NVIDIA_API_KEY = "nvapi-你的密钥"
+# 或者用 DeepSeek：
+# $env:DEEPSEEK_API_KEY = "sk-你的密钥"
+
+# 永久生效（执行后需关闭并重新打开终端）
+setx NVIDIA_API_KEY "nvapi-你的密钥"
+```
+
+**macOS / Linux：**
+
+```bash
+# 仅当前终端窗口有效
+export NVIDIA_API_KEY="nvapi-你的密钥"
+
+# 永久生效（macOS 默认 ~/.zshrc，Linux 常用 ~/.bashrc）
+echo 'export NVIDIA_API_KEY="nvapi-你的密钥"' >> ~/.zshrc
+source ~/.zshrc
+```
+
+#### B. 配置自定义 OpenAI 兼容供应商
+
+只要你的服务支持标准 OpenAI `/v1/models` 与 `/v1/chat/completions` 接口（如 OneAPI、NewAPI、自建 vLLM、LM Studio、企业内网网关等），都可以通过以下任一方式接入：
+
+- **通过环境变量（推荐）**：
+  ```powershell
+  # Windows PowerShell（永久生效，需重开终端）
+  setx FY_PROVIDER "custom"
+  setx FY_BASE_URL "https://your-api.example.com/v1"
+  setx FY_API_KEY "sk-你的密钥"
+  ```
+  ```bash
+  # macOS / Linux
+  export FY_PROVIDER="custom"
+  export FY_BASE_URL="https://your-api.example.com/v1"
+  export FY_API_KEY="sk-你的密钥"
+  ```
+- **通过启动参数临时指定**：
+  ```bash
+  fy --provider custom --base-url https://your-api.example.com/v1 --api-key sk-xxx
+  # 连接本地 Ollama（无需 API Key）：
+  fy --provider ollama
+  ```
+- **在会话中随时切换供应商**：
+  直接输入 `/provider` 即可交互选择或自定义新供应商，并自动重新检测新供应商下的可连通模型；输入 `/provider list` 可查看所有内置供应商预设。
+
+---
+
+## 四、日常使用
+
+### 4.1 交互会话（推荐）
+
+直接输入 `fy` 启动：
+- 每次启动均为**全新纯会话态**：自动清屏、清理遗留旧缓存，不沿用历史状态；
+- 启动时自动并发测试模型连通性（默认「中⇄英」模式会执行双向复核，自动淘汰不可用或只会单向回显的模型），只保留可连通模型并自动选用最快的进入会话；
+- **黄金交互规则**：
+  - **不带 `/`**（除 `@文件路径` 外）：**一律直接当作待翻译正文**，绝不和内容冲突；
+  - **以 `/` 开头**：给程序下指令。
 
 ```text
 $ fy
 
-fy · NVIDIA AI 翻译
-模型：qwen/xxx（120ms） · 可用模型 3 个 · 当前方向：中英自动互译（中⇄英）
-全新会话状态 · 不带 / 直接翻译，加 / 下指令（如 /汉译英、/英译汉、/中英互译、/再正式一点、/润色、/help）
+fy · AI 翻译（DeepSeek）
+模型：deepseek-chat（240ms） · 可用模型 2 个 · 当前方向：中英自动互译（中⇄英）
+全新会话状态 · 不带 / 直接翻译，加 / 下指令（/汉译英、/英译汉、/中英互译、/provider、/uninstall、/help）
+────────────────────────────────────────────────────────────────
 
 [中⇄英] > Hello, how are you?
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+▸ 译文（英→中）
 你好，最近怎么样？
+────────────────────────────────────────────────────────────────
 
 [中⇄英] > 今天天气很好，我想喝一杯茶。
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+▸ 译文（中→英）
 The weather is nice today, and I would like a cup of tea.
+────────────────────────────────────────────────────────────────
 
 [中⇄英] > /汉译英
 已切换翻译方向：中文 → 英文
+────────────────────────────────────────────────────────────────
 
 [中→英] > 汉译英
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+▸ 译文（中→英）
 Chinese to English
-
-[中→英] > /再正式一点
-Chinese-to-English translation
-
-[中→英] > /英译汉
-已切换翻译方向：英文 → 中文
-
-[英→中] > /中英互译
-已切换翻译方向：中英自动互译（中⇄英）
+────────────────────────────────────────────────────────────────
 ```
 
-### 交互规则与斜杠指令
-
-- **不带 `/`**（除 `@文件路径` 外）：**一律直接作为待翻译正文**，绝不与内容冲突。默认「中⇄英」模式下输入中文自动汉译英、输入英文自动英译汉；多行粘贴会合并为一次请求。
-- **以 `/` 开头**：给程序下指令（方向切换等状态命令不消耗翻译请求）：
+### 4.2 常用斜杠指令
 
 | 指令 | 效果 |
 | --- | --- |
 | `/汉译英` / `/英译汉` / `/中译英` / `/zh-en` / `/en-zh` | 锁定单向翻译方向（也支持 `/日译中`、`/中译日` 等） |
-| `/中英互译` / `/自动互译` / `/自动` / `/中日互译` / `/zh<->en` | 切换为双向自动互译模式 |
+| `/中英互译` / `/自动互译` / `/自动` / `/中日互译` / `/zh<->en` | 切回双向自动互译模式 |
 | `/反过来` / `/对调` / `/swap` | 一键反转当前源语言与目标语言 |
 | `/英文` / `/中文` / `/日语` / `/to <语言>` | 快捷切换目标语言（`/to auto` 切回中英自动互译） |
-| `/lang [方向]` | 查看或切换方向（如 `/lang auto`、`/lang zh-en`、`/lang en-zh`、`/lang zh<->ja`） |
+| `/lang [方向]` | 查看或切换方向（如 `/lang auto`、`/lang zh-en`、`/lang zh<->ja`） |
 | `/汉译英：今天天气真好` / `/翻译成日语：Hello` | 单次按指定方向翻译冒号后的文本 |
-| `/源语言是日语` / `/源语言设为自动` | 修改源语言 |
 | `/再正式一点` / `/口语化` / `/直译` / `/意译` / `/简洁` | 调整文体并重译上一段 |
 | `/润色` / `/换个说法` | 基于上一版译文修改 |
 | `/重译` / `/重新翻译成英文` | 重译上一段原文 |
 | `/保留代码和变量名不翻译` | 添加保留规则 |
-| `@文件路径` | 翻译文件并另存，可叠加 `/翻译成日语` 等指令 |
-| `/model` | 从本次可连通模型中搜索并切换（按延迟从低到高排序） |
-| `/model refresh` | 重新拉取并检测模型连通性，仅保留可连通模型 |
-| `/model test` | 重新测试当前模型连通性（失联时自动从本次可用列表移除） |
-| `/preset` | 列出文体预设 |
-| `/preset <名称>` | 应用文体预设 |
-| `/preset save <名称>` | 将当前文体保存为本次会话自定义预设 |
-| `/status` | 查看模型、语言、文体与本次可连通模型状态 |
+| `/provider` / `/provider list` | 切换内置或自定义 OpenAI 兼容供应商 / 查看预设列表 |
+| `/model` / `/model refresh` / `/model test` | 从本次可连通模型中切换 / 全量重测 / 重测当前模型 |
+| `/preset` / `/preset <名称>` / `/preset save <名称>` | 列出、应用或保存本次会话文体预设 |
+| `/status` | 查看供应商、模型、方向、文体与可连通模型数量 |
 | `/clear` | 清空当前会话上下文 |
-| `/help` | 查看自然语言示例与命令 |
-| `/exit` | 退出（Ctrl+D 同样退出） |
+| `/uninstall` | 清理本地残留缓存并查看完整卸载方式 |
+| `/help` / `/exit` | 查看帮助 / 退出（请求中按 `Ctrl+C` 取消，空闲连按两次退出） |
 
-请求进行中按 Ctrl+C 取消当前请求；空闲时连按两次 Ctrl+C 退出。
+### 4.3 命令行一次性翻译、管道与文件翻译
 
-### 启动参数
+```bash
+# 一次性输出（适合脚本，stdout 仅包含译文）
+fy -p "Hello, world" -t zh -m deepseek-chat
+
+# 管道模式
+echo "Hello, world" | fy -p -t zh -m deepseek-chat
+
+# 翻译文件（默认另存为 README.en.md，不覆盖原文件）
+fy -i README.md -t en -m deepseek-chat
+
+# 进阶：术语表 + 正式文体 + 二次审校 + 质量报告 + 断点续跑
+fy @doc.md -o doc.en.md -m deepseek-chat --glossary glossary.json --preset formal --review --report report.json
+fy -i long.txt -m deepseek-chat --concurrency 3 --chunk-chars 4000 --resume
+```
+
+### 4.4 启动参数速查
 
 | 参数 | 说明 |
 | --- | --- |
-| `-p, --print` | 非交互模式，输出译文后退出 |
-| `-t, --to <language>` | 目标语言，支持名称或代码（`日语` / `ja`） |
-| `-f, --from <language>` | 源语言，默认 `auto` |
+| `--provider <name>` | 指定供应商：`nvidia` / `deepseek` / `openai` / `siliconflow` / `openrouter` / `ollama` / `custom` |
+| `--base-url <url>` | 指定自定义 OpenAI 兼容 API 基地址 |
+| `--api-key <key>` | 单次传入 API Key（不落盘；推荐用环境变量） |
 | `-m, --model <id>` | 指定模型 ID |
-| `--base-url <url>` | 覆盖 NVIDIA API 基地址 |
-| `--timeout <ms>` | 单次请求超时，默认 120000 |
-| `--refresh-models` | 兼容选项（交互启动默认实时拉取并检测可连通模型） |
-| `-i, --input <file>` | 输入文件，也可用 `@文件路径` |
-| `-o, --output <file>` | 输出文件，默认 `<原名>.<目标语言><扩展名>` |
-| `--glossary <file>` | 术语表 JSON |
-| `--preset <name>` | 文体预设：`formal` / `casual` / `literal` / `natural` / `concise` 或自定义预设 |
-| `--concurrency <n>` | 文件翻译并发数，1–8，默认 3 |
-| `--chunk-chars <n>` | 长文本分片字符预算，默认 4000 |
-| `--resume` | 从输出文件旁的检查点断点续跑 |
+| `-t, --to <language>` | 目标语言（如 `日语` / `ja` / `en` / `zh`） |
+| `-f, --from <language>` | 源语言（默认 `auto`） |
+| `-p, --print` | 非交互模式，输出译文后退出 |
+| `-i, --input <file>` | 输入文件（也可用 `@文件路径`） |
+| `-o, --output <file>` | 输出文件（默认 `<原名>.<目标语言><扩展名>`） |
+| `--glossary <file>` | 术语表 JSON 文件 |
+| `--preset <name>` | 文体预设：`formal` / `casual` / `literal` / `natural` / `concise` |
+| `--concurrency <n>` | 文件翻译并发数（1–8，默认 3） |
+| `--chunk-chars <n>` | 长文本分片字符预算（默认 4000） |
+| `--resume` | 从检查点断点续跑 |
 | `--review` | 翻译完成后进行二次审校 |
-| `--report <file>` | 写入 JSON 质量报告 |
-| `--overwrite` | 明确确认覆盖已存在的输出文件 |
+| `--report <file>` | 输出 JSON 质量报告 |
+| `--overwrite` | 允许覆盖已存在的输出文件 |
+| `--timeout <ms>` | 单次请求超时毫秒数（默认 `120000`） |
+| `--uninstall` | 清理本地残留缓存并显示完整卸载方式 |
 
-`-t` / `-f` / `-m` 仅作用于本次运行；每次从终端重新拉起 `fy` 均为全新会话状态，不读写本地持久化配置。
+可选环境变量：`FY_PROVIDER`、`FY_BASE_URL`、`FY_API_KEY`、`FY_CLI_TIMEOUT_MS`、`FY_CLI_PROBE_TIMEOUT_MS`（启动单模型探测超时，默认 `10000`）、`FY_CLI_PROBE_CONCURRENCY`（启动探测并发数，1–16，默认 `6`）、`NO_COLOR=1`。
 
-## 模型连通性检测与选择
+---
 
-采用「实时拉取 → 并发连通性探测 → 只保留可连通模型 → 自动选最快模型」：
+## 五、更新与彻底卸载
 
-- 每次终端交互启动时实时拉取模型目录（直连模式调用 `GET /v1/models`，在线 API 模式检测项目托管模型），不使用过期缓存。
-- 并发发送固定短句探测每个候选模型：检查网络与权限、是否返回有效文本、是否遵循目标语言、是否未截断；单模型探测带独立短超时（默认 `10000ms`），401 鉴权失败立即熔断。
-- 自动过滤不可连通模型，只将可连通模型保留在本次会话列表中，按延迟从低到高排序，并自动选用最快的可连通模型直接进入会话（若显式传入 `-m <id>` 则校验该模型连通后使用）。
-- 会话内 `/model` 只列出本次保留的可连通模型；`/model refresh` 重新拉取并全量重测；`/model test` 若检测到当前模型失联会将其从可用列表移除并提示切换，不静默切换。
-- 探测通过只代表基本连通可用，不代表翻译质量排名。
+### 更新到最新版本
 
-## 翻译质量
-
-- 原文以 `<source_text>` 标签包裹并作为数据处理，降低原文指令干扰任务的风险。
-- 明确源语言、目标语言、文体与保留规则；默认低温采样。
-- 要求模型仅输出译文，并自动移除多余的说明前缀、引号或代码块包裹（会在 stderr 提示）。
-- 保留换行、数字、URL、代码、变量与占位符。
-- 检查空响应、异常冗长与明显截断。
-- 保存最近 6 轮会话用于上下文修改，`/clear` 立即清除。
-
-## 文件翻译与长文本
-
-- 用 `-i <文件>` 或 `@文件路径` 显式引入文件；程序只读取你明确指定的文件。
-- 默认另存为 `<原名>.<目标语言><扩展名>`，不会覆盖原文件。输出已存在时，交互终端会询问，非交互环境必须显式加 `--overwrite`。
-- 长文本按段落、句子和字符预算无损切分；默认预算 4000 字符，可用 `--chunk-chars` 调整。
-- 文件翻译使用有界并发（默认 3，可用 `--concurrency` 调整为 1–8），完成后按原顺序合并。
-- 每个分片独立进行网络重试和格式重试；失败后检查点保留在 `<输出文件>.fy-state.json`，加 `--resume` 可只翻译未完成分片。
-- 二次审校用 `--review` 开启；术语表用 `--glossary` 引入；质量报告用 `--report` 输出 JSON。
-
-术语表示例：
-
-```json
-{
-  "API": "接口",
-  "cache": "缓存",
-  "idempotent": "幂等"
-}
+```bash
+npm install -g https://github.com/haji-mi/fy-cli/archive/refs/heads/master.tar.gz --prefer-online --force
 ```
 
-也支持数组格式：
+### 卸载方式（程序内随时可查）
 
-```json
-[{ "source": "API", "target": "接口" }]
-```
+你随时可以在终端运行 `fy --uninstall`，或在会话内输入 `/uninstall` 清理本地残留缓存并查看完整卸载命令：
 
-质量报告包含：分片数、续跑数、并发数、耗时、成功率、受保护内容/数字/URL/占位符/Markdown 保留情况、行数与段落数，以及每个分片的延迟和警告。
+1. **卸载全局命令行包**：
+   ```bash
+   npm uninstall -g @haji-mi/fy-ai-cli
+   ```
+2. **清理本地历史缓存目录（如有）**：
+   - Windows PowerShell：
+     ```powershell
+     Remove-Item -Recurse -Force "$HOME\.fy-cli" -ErrorAction SilentlyContinue
+     ```
+   - macOS / Linux：
+     ```bash
+     rm -rf ~/.fy-cli
+     ```
+3. **移除你手动配过的环境变量（按需）**：
+   - Windows：在「系统属性 → 环境变量」删除 `NVIDIA_API_KEY` / `DEEPSEEK_API_KEY` / `FY_API_KEY` / `FY_BASE_URL` / `FY_PROVIDER` 等变量并重开终端。
+   - macOS / Linux：从 `~/.zshrc` 或 `~/.bashrc` 删除对应的 `export ...` 行并重新加载终端。
+4. **验证已彻底卸载**：
+   ```bash
+   fy --version
+   ```
+   提示找不到命令即卸载完成。本工具不会修改系统注册表或添加任何开机启动项。
 
-## 隐私与安全
+---
 
-- 默认模式会将原文发送至本项目在线 API，由服务端转发至 NVIDIA；直连模式会直接发送至 NVIDIA。
-- 个人 API Key、请求头与错误信息全部脱敏；日志和缓存不包含密钥。
-- 默认无遥测，不记录翻译正文，翻译内容缓存默认关闭。
-- 使用 `--resume` 时，用户主动开启的检查点会保存已完成分片的译文，以便断点续跑；成功后检查点自动删除。
-- 不执行 Shell，不访问未显式提供的文件。
-- 配置与缓存写入采用原子写入。
+## 六、隐私与安全
 
-## 状态与文件位置
+- **无内置中转，数据直达你选的供应商**：所有原文仅发送到你自己配置的 API 地址（本地 Ollama 完全离线不出本机）。
+- **无磁盘落盘**：交互模式纯内存运行，API Key、历史配置、模型目录与翻译正文均不写入磁盘（仅显式使用文件翻译 `--resume` 时会在输出文件旁保存临时断点文件并在完成后自动删除）。
+- **密钥脱敏**：所有报错信息与日志输出均自动脱敏隐藏 API Key。
 
-交互终端每次启动均为**纯会话全新态**：启动时自动清屏、清理遗留的 `~/.fy-cli/config.json`、`~/.fy-cli/cache/models.json`、`~/.fy-cli/cache/probes.json`，且运行期间不再写入本地配置与模型缓存；`-p` / `-i` 非交互脚本模式同样不读写历史配置，并保持安静输出。
+---
 
-| 路径 | 内容 |
+## 七、常见问题排查
+
+| 现象 | 解决方法 |
 | --- | --- |
-| `<输出文件>.fy-state.json` | 文件翻译断点检查点（仅 `--resume` 流程使用，成功后自动删除） |
+| 提示 `node` 或 `npm` 不是内部或外部命令 | 按第一章安装 Node.js >= 20.11，**关闭并重新打开终端**后再试 |
+| PowerShell 提示禁止运行 `fy.ps1` | 执行 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` 后重试 |
+| 提示「未配置 API Key 或模型供应商」 | 直接运行 `fy` 进入交互配置，或按第三章设置对应供应商的环境变量 |
+| 401 / 403 鉴权或权限错误 | 检查 API Key 是否复制完整、是否有余额/模型调用权限，或用 `/provider` 切换供应商 |
+| 404 模型不存在 | 运行 `/model refresh` 重新拉取并筛选可连通模型 |
+| 429 限流 | 稍后重试，或用 `/model` 换一个模型、减少文件翻译 `--concurrency` |
+| 短词偶发未翻译 | 程序已内置自动纠偏重试；如仍提示未转换，可用 `/重译` 或 `/model` 切换更大模型 |
+| 响应不是有效 JSON | 检查代理软件是否拦截了请求，并确认 `--base-url` / `FY_BASE_URL` 包含正确的 `/v1` 路径 |
 
-可用环境变量：`FY_CLI_PROJECT_API_URL` 覆盖项目在线 API 地址，`FY_CLI_BASE_URL` 覆盖 NVIDIA 直连地址，`FY_CLI_TIMEOUT_MS` 覆盖单次翻译超时，`FY_CLI_PROBE_TIMEOUT_MS` 覆盖启动单模型连通性测试超时（默认 10000ms），`FY_CLI_PROBE_CONCURRENCY` 覆盖启动探测并发数（1–16，默认 6），`FY_CLI_HOME` 指定旧缓存清理目录，`NO_COLOR=1` 关闭颜色。
+---
 
-## 输出与退出码
-
-`stdout` 只输出译文，进度、提示与错误全部写 `stderr`，因此管道结果干净。
-
-| 退出码 | 含义 |
-| --- | --- |
-| 0 | 成功 |
-| 1 | 未预期错误 |
-| 2 | 用法或配置问题（缺少密钥、缺少模型、参数无效） |
-| 3 | 鉴权失败（401 / 403） |
-| 4 | 限流且重试耗尽（429） |
-| 5 | 网络错误或超时 |
-| 6 | 模型不存在或已失效（404） |
-| 7 | 接口响应异常或空响应 |
-| 130 | 用户取消 |
-
-网络错误、429、5xx 使用指数退避加随机抖动重试，并遵守 `Retry-After`；400、401、403 不盲目重试。
-
-## 故障排查
-
-| 现象 | 处理 |
-| --- | --- |
-| 提示缺少 `NVIDIA_API_KEY` | 按上文设置环境变量后重开终端 |
-| 401 / 403 | 密钥失效或账号无权调用该模型，重新获取密钥或 `/model` 换模型 |
-| 404 | 模型已下线，`/model refresh` 后重新选择 |
-| 429 | 触发限流，稍后重试或更换模型 |
-| 译文为空 / 被截断 | `/model test` 检查模型，或换模型、分段翻译 |
-| 输出文件已存在 | 换一个 `-o` 路径，或显式加 `--overwrite` |
-| 分片失败 | 修复网络或模型问题后，加 `--resume` 从检查点继续 |
-| 术语不一致 | 用 `--glossary` 提供统一译法，并开启 `--review` 二次审校 |
-| 非交互环境无法选择模型 | 用 `-m <模型ID>` 指定，或先在终端运行 `fy` 完成配置 |
-| 响应不是有效 JSON | 检查代理或网关是否拦截，确认 `FY_CLI_BASE_URL` |
-
-## 开发
+## 八、本地开发与测试
 
 ```bash
 npm install
-npm run typecheck   # 类型检查
-npm run build       # tsup 打包到 dist
-npm test            # Vitest（真实 API 测试默认跳过）
-npm run smoke       # npm pack + 临时安装 + 运行冒烟
-npm run verify      # 以上全部
+npm run typecheck   # TypeScript 类型检查
+npm run build       # tsup 打包到 dist/index.js
+npm test            # Vitest 单元测试与 E2E（真实 API 测试默认跳过）
+npm run smoke       # npm pack + 临时安装 + 冒烟测试
+npm run verify      # 依次执行以上全部检查
 ```
-
-真实 API 测试需显式开启，不进入普通 CI：
-
-```bash
-FY_LIVE_TEST=1 NVIDIA_API_KEY=nvapi-... npm test
-# 可选：FY_LIVE_MODEL=<模型ID> 指定评测模型
-```
-
-## 交付状态
-
-- **阶段一 · 薄 MVP：已完成**（REPL、自然语言翻译、多轮修订、首次引导、动态模型选择与探测、配置缓存、`-p`、重试与测试）。
-- **阶段二 · 实用 V1：已完成**（`@文件`、长文本切分、Markdown/代码/HTML/占位符保护、术语表、文体预设、分片并发、断点续跑、二次审校与质量报告）。
-- **阶段三 · 发布硬化：部分完成**（GitHub 安装、项目在线 API、打包与安装冒烟已验证；三系统 CI 与自动发布未做）。
-
-详见 [PLAN.md](./PLAN.md)。
-
-## 比赛演示站
-
-`site/` 目录包含 2026 Qoder 高校创造力大赛 StudyHack 赛道的在线终端演示：
-
-- 静态前端在 `site/` 根目录：`index.html`、`styles.css`、`app.js`。
-- `site/functions/index.ts` 是同源 `app` Edge Function，负责调用 NVIDIA NIM，密钥只放在 Qoder Sites Secret。
-- `node site/build.mjs` 生成 `site/dist` 发布产物。
-- `node site/dev/serve.mjs` 启动本地预览（默认 <http://127.0.0.1:4175>）；未设置 `NVIDIA_API_KEY` 时使用本地模拟译文。
-- `node --experimental-strip-types site/dev/check-function.mjs` 检查 Function 的健康检查、翻译和错误映射。
-
-参赛材料在 `submission/`：作品介绍、演示脚本和演示截图。
 
 ## 许可
 
-本软件为专有软件，保留所有权利。允许通过 npm 安装和使用，但不提供源代码，也不授予修改、再分发或反向工程的权利。
+本软件为专有软件，保留所有权利。允许通过 npm 安装和使用，但不授予再分发或反向工程的权利。
