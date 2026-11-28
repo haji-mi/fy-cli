@@ -292,6 +292,33 @@ describe('REPL multi-turn & slash directive behaviour', () => {
     h.input.write('/exit\n');
     await h.done;
   });
+
+  it('visually separates source/translation within a turn and adds dividers between turns while keeping stdout clean', async () => {
+    const { calls, fetchImpl } = bodies();
+    const h = harness(fetchImpl, { autoPair: ['zh', 'en'] });
+
+    h.input.write('Hello, how are you?\n');
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    h.input.write('/润色一下\n');
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+
+    h.input.write('/exit\n');
+    expect(await h.done).toBe(0);
+
+    // stdout must remain strictly pure translations
+    expect(h.stdout.text()).toBe('你好\n你好\n');
+
+    // stderr must contain source/translation section markers and inter-turn dividers
+    const err = h.stderr.text();
+    expect(err).toContain('▸ 译文（英→中）');
+    expect(err).toContain('▸ 原文');
+    expect(err).toContain('Hello, how are you?');
+    expect(err).toContain('┄'.repeat(20));
+    const dividerCount = err.split('─'.repeat(20)).length - 1;
+    // Banner divider + turn 1 divider + turn 2 divider = at least 3
+    expect(dividerCount).toBeGreaterThanOrEqual(3);
+  });
 });
 
 describe('REPL error handling', () => {

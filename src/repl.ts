@@ -7,7 +7,7 @@ import { reportError } from './report.js';
 import type { Session } from './session.js';
 import { handleNaturalLanguage, type TurnContext } from './turn.js';
 import type { TranslationService } from './translate.js';
-import { dim, heading, info, warn, type IO } from './ui.js';
+import { dim, heading, info, sessionDivider, warn, type IO } from './ui.js';
 
 export interface ReplDeps {
   io: IO;
@@ -56,6 +56,7 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
   heading(io, 'fy · NVIDIA AI 翻译');
   info(io, `模型：${currentModel ?? '未选择'}${latencyText}${poolText} · 当前方向：${directionText}`);
   dim(io, '全新会话状态 · 不带 / 直接翻译，加 / 下指令（如 /汉译英、/英译汉、/中英互译、/再正式一点、/润色、/help）');
+  sessionDivider(io);
   info(io, '');
 
   const rl = readline.createInterface({
@@ -73,19 +74,24 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
   let lastSigint = 0;
   let settled = false;
 
-  async function processLine(line: string): Promise<void> {
+  async function processLine(line: string): Promise<boolean> {
     const text = line.trim();
-    if (!text) return;
+    if (!text) return false;
     try {
       inFlight = new AbortController();
       if (text.startsWith('/')) {
         const result = await handleSlashCommand(text, commandCtx, inFlight.signal);
-        if (result.exit) exiting = true;
-        return;
+        if (result.exit) {
+          exiting = true;
+          return false;
+        }
+        return true;
       }
       await handleNaturalLanguage(text, turnCtx, inFlight.signal);
+      return true;
     } catch (error) {
       reportError(io, error, secrets);
+      return true;
     } finally {
       inFlight = null;
     }
@@ -126,10 +132,17 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
       buffer = [];
       queue = queue
         .then(() => processLine(line))
-        .then(() => {
+        .then((handled) => {
           rl.setPrompt(formatPrompt(deps.session.prefs));
-          if (exiting) rl.close();
-          else if (!settled) rl.prompt();
+          if (exiting) {
+            rl.close();
+          } else if (!settled) {
+            if (handled) {
+              sessionDivider(io);
+              info(io, '');
+            }
+            rl.prompt();
+          }
         });
     }
 
@@ -169,9 +182,15 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
     if (deps.initialText) {
       queue = queue
         .then(() => processLine(deps.initialText as string))
-        .then(() => {
+        .then((handled) => {
           rl.setPrompt(formatPrompt(deps.session.prefs));
-          if (!exiting && !settled) rl.prompt();
+          if (!exiting && !settled) {
+            if (handled) {
+              sessionDivider(io);
+              info(io, '');
+            }
+            rl.prompt();
+          }
         });
     } else {
       rl.prompt();

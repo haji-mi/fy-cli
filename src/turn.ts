@@ -2,13 +2,14 @@ import { extractFileReferences, stripFileReferences, type FileReference } from '
 import { mergeStyle, type Intent } from './intent.js';
 import { describeStyle, type Preferences } from './config.js';
 import {
+  formatDirectionBadge,
   formatDirectionDescription,
   languageLabel,
   resolveAutoPairDirection,
 } from './languages.js';
 import { Session, type Turn } from './session.js';
 import type { TranslationOutcome, TranslationService } from './translate.js';
-import { dim, emitTranslation, info, success, warn, type IO } from './ui.js';
+import { dim, emitTranslation, info, success, translationSection, warn, type IO } from './ui.js';
 
 export interface TurnContext {
   io: IO;
@@ -71,9 +72,20 @@ export function swapSessionDirection(prefs: Preferences): { swapped: boolean; me
   };
 }
 
-function recordTurn(ctx: TurnContext, source: string, outcome: TranslationOutcome, targetLanguage: string): void {
+function recordTurn(
+  ctx: TurnContext,
+  source: string,
+  outcome: TranslationOutcome,
+  sourceLanguage: string,
+  targetLanguage: string,
+  options: { showSource?: boolean } = {},
+): void {
   const turn: Turn = { source, translation: outcome.text, targetLanguage, at: Date.now() };
   ctx.session.record(turn);
+  translationSection(ctx.io, {
+    directionLabel: formatDirectionBadge(sourceLanguage, targetLanguage, null),
+    sourcePreview: options.showSource ? source : undefined,
+  });
   emitTranslation(ctx.io, outcome.text);
   for (const warning of outcome.warnings) warn(ctx.io, warning);
 }
@@ -83,16 +95,17 @@ async function translateAndRecord(
   source: string,
   prefs: Preferences,
   signal?: AbortSignal,
+  options: { showSource?: boolean } = {},
 ): Promise<void> {
   const outcome = await ctx.service.translate(source, prefs, signal);
-  recordTurn(ctx, source, outcome, prefs.targetLanguage);
+  recordTurn(ctx, source, outcome, prefs.sourceLanguage, prefs.targetLanguage, options);
 }
 
 async function retranslateLast(ctx: TurnContext, signal?: AbortSignal): Promise<void> {
   const last = ctx.session.last;
   if (!last) return;
   const effective = resolveEffectivePrefs(last.source, ctx.session.prefs);
-  await translateAndRecord(ctx, last.source, effective, signal);
+  await translateAndRecord(ctx, last.source, effective, signal, { showSource: true });
 }
 
 /**
@@ -199,7 +212,7 @@ export async function executeSlashIntent(
         prefs,
         intent.targetLanguage ? { targetLanguage: intent.targetLanguage } : undefined,
       );
-      await translateAndRecord(ctx, last.source, effective, signal);
+      await translateAndRecord(ctx, last.source, effective, signal, { showSource: true });
       return;
     }
 
@@ -218,7 +231,7 @@ export async function executeSlashIntent(
         effective,
         signal,
       );
-      recordTurn(ctx, last.source, outcome, effective.targetLanguage);
+      recordTurn(ctx, last.source, outcome, effective.sourceLanguage, effective.targetLanguage, { showSource: true });
       return;
     }
   }

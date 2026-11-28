@@ -64,6 +64,34 @@ export function clearScreen(io: IO): void {
   io.stderr.write(`${ESC}[2J${ESC}[3J${ESC}[H`);
 }
 
+function dividerWidth(io: IO): number {
+  const columns = (io.stderr as { columns?: number }).columns;
+  if (typeof columns === 'number' && Number.isFinite(columns) && columns > 0) {
+    return Math.min(64, Math.max(36, columns - 2));
+  }
+  return 48;
+}
+
+export function sessionDivider(io: IO): void {
+  const line = '─'.repeat(dividerWidth(io));
+  io.stderr.write(`${paint(io, 'dim', line)}\n`);
+}
+
+export function translationSection(
+  io: IO,
+  options: { directionLabel: string; sourcePreview?: string },
+): void {
+  const dashed = '┄'.repeat(dividerWidth(io));
+  if (options.sourcePreview) {
+    io.stderr.write(`${paint(io, 'dim', '▸ 原文')}\n`);
+    for (const line of options.sourcePreview.split(/\r?\n/)) {
+      io.stderr.write(`${paint(io, 'dim', `  ${line}`)}\n`);
+    }
+  }
+  io.stderr.write(`${paint(io, 'dim', dashed)}\n`);
+  io.stderr.write(`${paint(io, 'cyan', `▸ 译文（${options.directionLabel}）`)}\n`);
+}
+
 export function emitTranslation(io: IO, text: string): void {
   io.stdout.write(`${text}\n`);
 }

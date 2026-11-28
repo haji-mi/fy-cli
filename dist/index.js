@@ -739,6 +739,33 @@ function clearScreen(io) {
   if (!io.isTTY) return;
   io.stderr.write(`${ESC}[2J${ESC}[3J${ESC}[H`);
 }
+function dividerWidth(io) {
+  const columns = io.stderr.columns;
+  if (typeof columns === "number" && Number.isFinite(columns) && columns > 0) {
+    return Math.min(64, Math.max(36, columns - 2));
+  }
+  return 48;
+}
+function sessionDivider(io) {
+  const line = "\u2500".repeat(dividerWidth(io));
+  io.stderr.write(`${paint(io, "dim", line)}
+`);
+}
+function translationSection(io, options) {
+  const dashed = "\u2504".repeat(dividerWidth(io));
+  if (options.sourcePreview) {
+    io.stderr.write(`${paint(io, "dim", "\u25B8 \u539F\u6587")}
+`);
+    for (const line of options.sourcePreview.split(/\r?\n/)) {
+      io.stderr.write(`${paint(io, "dim", `  ${line}`)}
+`);
+    }
+  }
+  io.stderr.write(`${paint(io, "dim", dashed)}
+`);
+  io.stderr.write(`${paint(io, "cyan", `\u25B8 \u8BD1\u6587\uFF08${options.directionLabel}\uFF09`)}
+`);
+}
 function emitTranslation(io, text) {
   io.stdout.write(`${text}
 `);
@@ -2183,21 +2210,25 @@ function swapSessionDirection(prefs) {
     message: `\u5DF2\u5BF9\u8C03\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`
   };
 }
-function recordTurn(ctx, source, outcome, targetLanguage) {
+function recordTurn(ctx, source, outcome, sourceLanguage, targetLanguage, options = {}) {
   const turn = { source, translation: outcome.text, targetLanguage, at: Date.now() };
   ctx.session.record(turn);
+  translationSection(ctx.io, {
+    directionLabel: formatDirectionBadge(sourceLanguage, targetLanguage, null),
+    sourcePreview: options.showSource ? source : void 0
+  });
   emitTranslation(ctx.io, outcome.text);
   for (const warning of outcome.warnings) warn(ctx.io, warning);
 }
-async function translateAndRecord(ctx, source, prefs, signal) {
+async function translateAndRecord(ctx, source, prefs, signal, options = {}) {
   const outcome = await ctx.service.translate(source, prefs, signal);
-  recordTurn(ctx, source, outcome, prefs.targetLanguage);
+  recordTurn(ctx, source, outcome, prefs.sourceLanguage, prefs.targetLanguage, options);
 }
 async function retranslateLast(ctx, signal) {
   const last = ctx.session.last;
   if (!last) return;
   const effective = resolveEffectivePrefs(last.source, ctx.session.prefs);
-  await translateAndRecord(ctx, last.source, effective, signal);
+  await translateAndRecord(ctx, last.source, effective, signal, { showSource: true });
 }
 async function executeSlashIntent(intent, ctx, signal) {
   const prefs = ctx.session.prefs;
@@ -2287,7 +2318,7 @@ async function executeSlashIntent(intent, ctx, signal) {
         prefs,
         intent.targetLanguage ? { targetLanguage: intent.targetLanguage } : void 0
       );
-      await translateAndRecord(ctx, last.source, effective, signal);
+      await translateAndRecord(ctx, last.source, effective, signal, { showSource: true });
       return;
     }
     case "revise": {
@@ -2305,7 +2336,7 @@ async function executeSlashIntent(intent, ctx, signal) {
         effective,
         signal
       );
-      recordTurn(ctx, last.source, outcome, effective.targetLanguage);
+      recordTurn(ctx, last.source, outcome, effective.sourceLanguage, effective.targetLanguage, { showSource: true });
       return;
     }
   }
@@ -2598,6 +2629,7 @@ async function runRepl(deps) {
   heading(io, "fy \xB7 NVIDIA AI \u7FFB\u8BD1");
   info(io, `\u6A21\u578B\uFF1A${currentModel ?? "\u672A\u9009\u62E9"}${latencyText}${poolText} \xB7 \u5F53\u524D\u65B9\u5411\uFF1A${directionText}`);
   dim(io, "\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u4E0D\u5E26 / \u76F4\u63A5\u7FFB\u8BD1\uFF0C\u52A0 / \u4E0B\u6307\u4EE4\uFF08\u5982 /\u6C49\u8BD1\u82F1\u3001/\u82F1\u8BD1\u6C49\u3001/\u4E2D\u82F1\u4E92\u8BD1\u3001/\u518D\u6B63\u5F0F\u4E00\u70B9\u3001/\u6DA6\u8272\u3001/help\uFF09");
+  sessionDivider(io);
   info(io, "");
   const rl = readline.createInterface({
     input,
@@ -2614,17 +2646,22 @@ async function runRepl(deps) {
   let settled = false;
   async function processLine(line) {
     const text = line.trim();
-    if (!text) return;
+    if (!text) return false;
     try {
       inFlight = new AbortController();
       if (text.startsWith("/")) {
         const result = await handleSlashCommand(text, commandCtx, inFlight.signal);
-        if (result.exit) exiting = true;
-        return;
+        if (result.exit) {
+          exiting = true;
+          return false;
+        }
+        return true;
       }
       await handleNaturalLanguage(text, turnCtx, inFlight.signal);
+      return true;
     } catch (error) {
       reportError(io, error, secrets);
+      return true;
     } finally {
       inFlight = null;
     }
@@ -2660,10 +2697,17 @@ async function runRepl(deps) {
       if (buffer.length === 0) return;
       const line = buffer.join("\n");
       buffer = [];
-      queue = queue.then(() => processLine(line)).then(() => {
+      queue = queue.then(() => processLine(line)).then((handled) => {
         rl.setPrompt(formatPrompt(deps.session.prefs));
-        if (exiting) rl.close();
-        else if (!settled) rl.prompt();
+        if (exiting) {
+          rl.close();
+        } else if (!settled) {
+          if (handled) {
+            sessionDivider(io);
+            info(io, "");
+          }
+          rl.prompt();
+        }
       });
     }
     function scheduleFlush() {
@@ -2696,9 +2740,15 @@ async function runRepl(deps) {
     if (io.isTTY) rl.on("SIGINT", onSigint);
     else process.on("SIGINT", onSigint);
     if (deps.initialText) {
-      queue = queue.then(() => processLine(deps.initialText)).then(() => {
+      queue = queue.then(() => processLine(deps.initialText)).then((handled) => {
         rl.setPrompt(formatPrompt(deps.session.prefs));
-        if (!exiting && !settled) rl.prompt();
+        if (!exiting && !settled) {
+          if (handled) {
+            sessionDivider(io);
+            info(io, "");
+          }
+          rl.prompt();
+        }
       });
     } else {
       rl.prompt();
