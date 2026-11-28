@@ -71,27 +71,187 @@ async function rmQuiet(file) {
 
 // src/languages.ts
 var LANGUAGES = [
-  { code: "zh", label: "\u4E2D\u6587", english: "Chinese", aliases: ["\u4E2D\u6587", "\u6C49\u8BED", "\u7B80\u4F53\u4E2D\u6587", "\u7B80\u4F53", "\u4E2D\u6587\u7B80\u4F53", "chinese", "mandarin", "zh-cn", "zh-hans", "zh"], script: "cjk" },
-  { code: "zh-TW", label: "\u7E41\u4F53\u4E2D\u6587", english: "Traditional Chinese", aliases: ["\u7E41\u4F53\u4E2D\u6587", "\u7E41\u9AD4\u4E2D\u6587", "\u7E41\u4F53", "\u7E41\u9AD4", "traditional chinese", "zh-tw", "zh-hant", "zh-hk"], script: "cjk" },
-  { code: "en", label: "\u82F1\u6587", english: "English", aliases: ["\u82F1\u6587", "\u82F1\u8BED", "\u82F1\u8A9E", "english", "en-us", "en-gb", "en"], script: "latin" },
-  { code: "ja", label: "\u65E5\u8BED", english: "Japanese", aliases: ["\u65E5\u8BED", "\u65E5\u6587", "\u65E5\u672C\u8A9E", "japanese", "jp", "ja"], script: "kana" },
-  { code: "ko", label: "\u97E9\u8BED", english: "Korean", aliases: ["\u97E9\u8BED", "\u97D3\u8A9E", "\u97E9\u6587", "\u671D\u9C9C\u8BED", "\uD55C\uAD6D\uC5B4", "korean", "kr", "ko"], script: "hangul" },
-  { code: "fr", label: "\u6CD5\u8BED", english: "French", aliases: ["\u6CD5\u8BED", "\u6CD5\u6587", "fran\xE7ais", "french", "fr"], script: "latin" },
-  { code: "de", label: "\u5FB7\u8BED", english: "German", aliases: ["\u5FB7\u8BED", "\u5FB7\u6587", "deutsch", "german", "de"], script: "latin" },
-  { code: "es", label: "\u897F\u73ED\u7259\u8BED", english: "Spanish", aliases: ["\u897F\u73ED\u7259\u8BED", "\u897F\u73ED\u7259\u6587", "espa\xF1ol", "spanish", "es"], script: "latin" },
-  { code: "ru", label: "\u4FC4\u8BED", english: "Russian", aliases: ["\u4FC4\u8BED", "\u4FC4\u6587", "\u0440\u0443\u0441\u0441\u043A\u0438\u0439", "russian", "ru"], script: "cyrillic" },
-  { code: "pt", label: "\u8461\u8404\u7259\u8BED", english: "Portuguese", aliases: ["\u8461\u8404\u7259\u8BED", "\u8461\u8404\u7259\u6587", "\u8461\u8BED", "portugu\xEAs", "portuguese", "pt"], script: "latin" },
-  { code: "it", label: "\u610F\u5927\u5229\u8BED", english: "Italian", aliases: ["\u610F\u5927\u5229\u8BED", "\u610F\u5927\u5229\u6587", "\u610F\u8BED", "italiano", "italian", "it"], script: "latin" },
-  { code: "ar", label: "\u963F\u62C9\u4F2F\u8BED", english: "Arabic", aliases: ["\u963F\u62C9\u4F2F\u8BED", "\u963F\u62C9\u4F2F\u6587", "\u963F\u8BED", "\u0627\u0644\u0639\u0631\u0628\u064A\u0629", "arabic", "ar"], script: "arabic" },
-  { code: "th", label: "\u6CF0\u8BED", english: "Thai", aliases: ["\u6CF0\u8BED", "\u6CF0\u6587", "\u0E44\u0E17\u0E22", "thai", "th"], script: "thai" },
-  { code: "vi", label: "\u8D8A\u5357\u8BED", english: "Vietnamese", aliases: ["\u8D8A\u5357\u8BED", "\u8D8A\u5357\u6587", "ti\u1EBFng vi\u1EC7t", "vietnamese", "vi"], script: "latin" },
-  { code: "hi", label: "\u5370\u5730\u8BED", english: "Hindi", aliases: ["\u5370\u5730\u8BED", "\u5370\u5730\u6587", "\u0939\u093F\u0928\u094D\u0926\u0940", "hindi", "hi"], script: "devanagari" },
-  { code: "id", label: "\u5370\u5C3C\u8BED", english: "Indonesian", aliases: ["\u5370\u5C3C\u8BED", "\u5370\u5EA6\u5C3C\u897F\u4E9A\u8BED", "indonesian", "bahasa", "id"], script: "latin" },
-  { code: "tr", label: "\u571F\u8033\u5176\u8BED", english: "Turkish", aliases: ["\u571F\u8033\u5176\u8BED", "\u571F\u8033\u5176\u6587", "t\xFCrk\xE7e", "turkish", "tr"], script: "latin" },
-  { code: "nl", label: "\u8377\u5170\u8BED", english: "Dutch", aliases: ["\u8377\u5170\u8BED", "\u8377\u862D\u8A9E", "nederlands", "dutch", "nl"], script: "latin" },
-  { code: "pl", label: "\u6CE2\u5170\u8BED", english: "Polish", aliases: ["\u6CE2\u5170\u8BED", "\u6CE2\u862D\u8A9E", "polski", "polish", "pl"], script: "latin" },
-  { code: "uk", label: "\u4E4C\u514B\u5170\u8BED", english: "Ukrainian", aliases: ["\u4E4C\u514B\u5170\u8BED", "\u70CF\u514B\u862D\u8A9E", "\u0443\u043A\u0440\u0430\u0457\u043D\u0441\u044C\u043A\u0430", "ukrainian", "uk"], script: "cyrillic" }
+  {
+    code: "zh",
+    label: "\u4E2D\u6587",
+    shortLabel: "\u4E2D",
+    english: "Chinese",
+    aliases: ["\u4E2D\u6587", "\u6C49\u8BED", "\u6F22\u8A9E", "\u7B80\u4F53\u4E2D\u6587", "\u7B80\u4F53", "\u4E2D\u6587\u7B80\u4F53", "\u56FD\u8BED", "\u666E\u901A\u8BDD", "chinese", "mandarin", "zh-cn", "zh-hans", "zh", "cn"],
+    script: "cjk"
+  },
+  {
+    code: "zh-TW",
+    label: "\u7E41\u4F53\u4E2D\u6587",
+    shortLabel: "\u7E41",
+    english: "Traditional Chinese",
+    aliases: ["\u7E41\u4F53\u4E2D\u6587", "\u7E41\u9AD4\u4E2D\u6587", "\u7E41\u4F53", "\u7E41\u9AD4", "traditional chinese", "zh-tw", "zh-hant", "zh-hk"],
+    script: "cjk"
+  },
+  {
+    code: "en",
+    label: "\u82F1\u6587",
+    shortLabel: "\u82F1",
+    english: "English",
+    aliases: ["\u82F1\u6587", "\u82F1\u8BED", "\u82F1\u8A9E", "english", "en-us", "en-gb", "en"],
+    script: "latin"
+  },
+  {
+    code: "ja",
+    label: "\u65E5\u8BED",
+    shortLabel: "\u65E5",
+    english: "Japanese",
+    aliases: ["\u65E5\u8BED", "\u65E5\u6587", "\u65E5\u672C\u8A9E", "japanese", "jp", "ja"],
+    script: "kana"
+  },
+  {
+    code: "ko",
+    label: "\u97E9\u8BED",
+    shortLabel: "\u97E9",
+    english: "Korean",
+    aliases: ["\u97E9\u8BED", "\u97D3\u8A9E", "\u97E9\u6587", "\u671D\u9C9C\u8BED", "\uD55C\uAD6D\uC5B4", "korean", "kr", "ko"],
+    script: "hangul"
+  },
+  {
+    code: "fr",
+    label: "\u6CD5\u8BED",
+    shortLabel: "\u6CD5",
+    english: "French",
+    aliases: ["\u6CD5\u8BED", "\u6CD5\u6587", "fran\xE7ais", "french", "fr"],
+    script: "latin"
+  },
+  {
+    code: "de",
+    label: "\u5FB7\u8BED",
+    shortLabel: "\u5FB7",
+    english: "German",
+    aliases: ["\u5FB7\u8BED", "\u5FB7\u6587", "deutsch", "german", "de"],
+    script: "latin"
+  },
+  {
+    code: "es",
+    label: "\u897F\u73ED\u7259\u8BED",
+    shortLabel: "\u897F",
+    english: "Spanish",
+    aliases: ["\u897F\u73ED\u7259\u8BED", "\u897F\u73ED\u7259\u6587", "\u897F\u8BED", "espa\xF1ol", "spanish", "es"],
+    script: "latin"
+  },
+  {
+    code: "ru",
+    label: "\u4FC4\u8BED",
+    shortLabel: "\u4FC4",
+    english: "Russian",
+    aliases: ["\u4FC4\u8BED", "\u4FC4\u6587", "\u0440\u0443\u0441\u0441\u043A\u0438\u0439", "russian", "ru"],
+    script: "cyrillic"
+  },
+  {
+    code: "pt",
+    label: "\u8461\u8404\u7259\u8BED",
+    shortLabel: "\u8461",
+    english: "Portuguese",
+    aliases: ["\u8461\u8404\u7259\u8BED", "\u8461\u8404\u7259\u6587", "\u8461\u8BED", "portugu\xEAs", "portuguese", "pt"],
+    script: "latin"
+  },
+  {
+    code: "it",
+    label: "\u610F\u5927\u5229\u8BED",
+    shortLabel: "\u610F",
+    english: "Italian",
+    aliases: ["\u610F\u5927\u5229\u8BED", "\u610F\u5927\u5229\u6587", "\u610F\u8BED", "italiano", "italian", "it"],
+    script: "latin"
+  },
+  {
+    code: "ar",
+    label: "\u963F\u62C9\u4F2F\u8BED",
+    shortLabel: "\u963F",
+    english: "Arabic",
+    aliases: ["\u963F\u62C9\u4F2F\u8BED", "\u963F\u62C9\u4F2F\u6587", "\u963F\u8BED", "\u0627\u0644\u0639\u0631\u0628\u064A\u0629", "arabic", "ar"],
+    script: "arabic"
+  },
+  {
+    code: "th",
+    label: "\u6CF0\u8BED",
+    shortLabel: "\u6CF0",
+    english: "Thai",
+    aliases: ["\u6CF0\u8BED", "\u6CF0\u6587", "\u0E44\u0E17\u0E22", "thai", "th"],
+    script: "thai"
+  },
+  {
+    code: "vi",
+    label: "\u8D8A\u5357\u8BED",
+    shortLabel: "\u8D8A",
+    english: "Vietnamese",
+    aliases: ["\u8D8A\u5357\u8BED", "\u8D8A\u5357\u6587", "\u8D8A\u8BED", "ti\u1EBFng vi\u1EC7t", "vietnamese", "vi"],
+    script: "latin"
+  },
+  {
+    code: "hi",
+    label: "\u5370\u5730\u8BED",
+    shortLabel: "\u5370\u5730",
+    english: "Hindi",
+    aliases: ["\u5370\u5730\u8BED", "\u5370\u5730\u6587", "\u0939\u093F\u0928\u094D\u0926\u0940", "hindi", "hi"],
+    script: "devanagari"
+  },
+  {
+    code: "id",
+    label: "\u5370\u5C3C\u8BED",
+    shortLabel: "\u5370\u5C3C",
+    english: "Indonesian",
+    aliases: ["\u5370\u5C3C\u8BED", "\u5370\u5EA6\u5C3C\u897F\u4E9A\u8BED", "indonesian", "bahasa", "id"],
+    script: "latin"
+  },
+  {
+    code: "tr",
+    label: "\u571F\u8033\u5176\u8BED",
+    shortLabel: "\u571F",
+    english: "Turkish",
+    aliases: ["\u571F\u8033\u5176\u8BED", "\u571F\u8033\u5176\u6587", "t\xFCrk\xE7e", "turkish", "tr"],
+    script: "latin"
+  },
+  {
+    code: "nl",
+    label: "\u8377\u5170\u8BED",
+    shortLabel: "\u8377",
+    english: "Dutch",
+    aliases: ["\u8377\u5170\u8BED", "\u8377\u862D\u8A9E", "nederlands", "dutch", "nl"],
+    script: "latin"
+  },
+  {
+    code: "pl",
+    label: "\u6CE2\u5170\u8BED",
+    shortLabel: "\u6CE2",
+    english: "Polish",
+    aliases: ["\u6CE2\u5170\u8BED", "\u6CE2\u862D\u8A9E", "polski", "polish", "pl"],
+    script: "latin"
+  },
+  {
+    code: "uk",
+    label: "\u4E4C\u514B\u5170\u8BED",
+    shortLabel: "\u4E4C",
+    english: "Ukrainian",
+    aliases: ["\u4E4C\u514B\u5170\u8BED", "\u70CF\u514B\u862D\u8A9E", "\u0443\u043A\u0440\u0430\u0457\u043D\u0441\u044C\u043A\u0430", "ukrainian", "uk"],
+    script: "cyrillic"
+  }
 ];
+var SHORT_LANGUAGE_CODES = {
+  \u6C49: "zh",
+  \u6F22: "zh",
+  \u4E2D: "zh",
+  \u7B80: "zh",
+  \u7E41: "zh-TW",
+  \u82F1: "en",
+  \u65E5: "ja",
+  \u97E9: "ko",
+  \u97D3: "ko",
+  \u6CD5: "fr",
+  \u5FB7: "de",
+  \u4FC4: "ru",
+  \u897F: "es",
+  \u8461: "pt",
+  \u610F: "it",
+  \u963F: "ar",
+  \u6CF0: "th",
+  \u8D8A: "vi"
+};
 var BY_CODE = new Map(LANGUAGES.map((lang) => [lang.code.toLowerCase(), lang]));
 function normalizeToken(input) {
   return input.trim().toLowerCase().replace(/[\s_]+/g, "").replace(/[（(].*?[)）]/g, "");
@@ -106,9 +266,20 @@ function findLanguage(input) {
   }
   return null;
 }
+function findPairLanguage(input) {
+  const full = findLanguage(input);
+  if (full) return full;
+  const trimmed = input.trim();
+  const code2 = SHORT_LANGUAGE_CODES[trimmed];
+  return code2 ? findLanguage(code2) : null;
+}
 function languageLabel(code2) {
   if (code2 === "auto") return "\u81EA\u52A8\u8BC6\u522B";
   return findLanguage(code2)?.label ?? code2;
+}
+function shortLanguageLabel(code2) {
+  if (code2 === "auto") return "\u81EA\u52A8";
+  return findLanguage(code2)?.shortLabel ?? languageLabel(code2);
 }
 function languagePromptName(code2) {
   const lang = findLanguage(code2);
@@ -125,11 +296,68 @@ var SCRIPT_PATTERNS = {
   devanagari: /[ऀ-ॿ]/,
   latin: /[A-Za-z]/
 };
+var SCRIPT_GLOBAL_PATTERNS = {
+  cjk: /[一-鿿]/g,
+  kana: /[぀-ヿ]/g,
+  hangul: /[가-힯ᄀ-ᇿ]/g,
+  cyrillic: /[Ѐ-ӿ]/g,
+  arabic: /[؀-ۿ]/g,
+  thai: /[฀-๿]/g,
+  devanagari: /[ऀ-ॿ]/g,
+  latin: /[A-Za-z]/g
+};
 function matchesScript(text, script) {
   return SCRIPT_PATTERNS[script].test(text);
 }
+function countScriptChars(text, script) {
+  return text.match(SCRIPT_GLOBAL_PATTERNS[script])?.length ?? 0;
+}
 function scriptOf(code2) {
   return findLanguage(code2)?.script ?? null;
+}
+function resolveAutoPairDirection(text, pair) {
+  const [first, second] = pair;
+  const scoreFor = (code2) => {
+    const script = scriptOf(code2);
+    if (!script) return 0;
+    if (script === "kana") {
+      const kana = countScriptChars(text, "kana");
+      return kana > 0 ? kana * 4 + countScriptChars(text, "cjk") : 0;
+    }
+    if (script === "cjk") {
+      return countScriptChars(text, "cjk") * 2.5;
+    }
+    if (script === "hangul") {
+      return countScriptChars(text, "hangul") * 3;
+    }
+    return countScriptChars(text, script);
+  };
+  const firstScore = scoreFor(first);
+  const secondScore = scoreFor(second);
+  if (firstScore === 0 && secondScore === 0) {
+    return { sourceLanguage: "auto", targetLanguage: first };
+  }
+  if (firstScore >= secondScore) {
+    return { sourceLanguage: first, targetLanguage: second };
+  }
+  return { sourceLanguage: second, targetLanguage: first };
+}
+function formatDirectionBadge(sourceLanguage, targetLanguage, autoPair) {
+  if (autoPair) {
+    return `${shortLanguageLabel(autoPair[0])}\u21C4${shortLanguageLabel(autoPair[1])}`;
+  }
+  return `${shortLanguageLabel(sourceLanguage)}\u2192${shortLanguageLabel(targetLanguage)}`;
+}
+function formatDirectionDescription(sourceLanguage, targetLanguage, autoPair) {
+  if (autoPair) {
+    const first = shortLanguageLabel(autoPair[0]);
+    const second = shortLanguageLabel(autoPair[1]);
+    return `${first}${second}\u81EA\u52A8\u4E92\u8BD1\uFF08${first}\u21C4${second}\uFF09`;
+  }
+  return `${languageLabel(sourceLanguage)} \u2192 ${languageLabel(targetLanguage)}`;
+}
+function escapeRegExp(token) {
+  return token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function languageAlternation() {
   const tokens = /* @__PURE__ */ new Set();
@@ -137,7 +365,15 @@ function languageAlternation() {
     tokens.add(lang.code);
     for (const alias of lang.aliases) tokens.add(alias);
   }
-  return [...tokens].filter((token) => token.length > 0).sort((a, b) => b.length - a.length).map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return [...tokens].filter((token) => token.length > 0).sort((a, b) => b.length - a.length).map(escapeRegExp).join("|");
+}
+function pairLanguageAlternation() {
+  const tokens = new Set(Object.keys(SHORT_LANGUAGE_CODES));
+  for (const lang of LANGUAGES) {
+    tokens.add(lang.code);
+    for (const alias of lang.aliases) tokens.add(alias);
+  }
+  return [...tokens].filter((token) => token.length > 0).sort((a, b) => b.length - a.length).map(escapeRegExp).join("|");
 }
 
 // src/config.ts
@@ -153,6 +389,7 @@ var DEFAULT_PREFERENCES = {
   model: null,
   targetLanguage: "zh",
   sourceLanguage: "auto",
+  autoPair: null,
   style: DEFAULT_STYLE,
   preserve: [],
   onboarded: false,
@@ -171,6 +408,7 @@ function createFreshPreferences() {
     model: null,
     targetLanguage: DEFAULT_PREFERENCES.targetLanguage,
     sourceLanguage: DEFAULT_PREFERENCES.sourceLanguage,
+    autoPair: null,
     style: {
       register: DEFAULT_STYLE.register,
       literalness: DEFAULT_STYLE.literalness,
@@ -798,29 +1036,75 @@ function mergeGlossary(base, extra) {
 
 // src/intent.ts
 var LANG = languageAlternation();
+var PAIR_LANG = pairLanguageAlternation();
 var SHORT_LIMIT = 28;
+var SWITCH_PREFIX = "(?:(?:\u8BF7|\u5E2E\u6211|\u7ED9\u6211|\u9EBB\u70E6|\u73B0\u5728|\u63A5\u4E0B\u6765|\u4E0B\u9762|\u5148|\u90A3|\u6539\u4E00\u4E0B|\u6362\u4E00\u4E0B)[\uFF0C,\\s]*)*(?:(?:\u6211\u60F3|\u6211\u8981|\u60F3|\u8981|\u80FD\u4E0D\u80FD|\u53EF\u4EE5)?\\s*(?:\u5E2E\u6211|\u7ED9\u6211|\u8BF7)?\\s*(?:\u628A\u65B9\u5411|\u628A\u8BED\u8A00|\u65B9\u5411|\u8BED\u8A00)?(?:\u5207\u6362\u6210|\u5207\u6362\u4E3A|\u5207\u6362\u5230|\u5207\u6362|\u5207\u56DE|\u5207\u5230|\u6362\u6210|\u6362\u56DE|\u6362\u4E3A|\u6539\u6210|\u6539\u4E3A|\u6539\u56DE|\u53D8\u6210|\u53D8\u4E3A|\u8BBE\u4E3A|\u8BBE\u7F6E\u4E3A|\u8BBE\u5B9A\u4E3A|\u8C03\u6210|\u8C03\u4E3A|\u5F00\u542F|\u542F\u7528|\u8FDB\u5165|\u6062\u590D|\u4F7F\u7528|\u7528|\u505A|\u6765\u4E2A|\u8D70)?)?";
+var SWITCH_SUFFIX = "(?:\u7FFB\u8BD1|\u6A21\u5F0F|\u65B9\u5411)?\\s*(?:\u5427|\u4E00\u4E0B|\u597D\u4E86|\u4E86|\u5440|\u554A|\u5462|\u5417)?\\s*[\u3002.!\uFF01?\uFF1F]?";
 var INLINE_TRANSLATE = new RegExp(
   `^(?:\u8BF7|\u5E2E\u6211|\u9EBB\u70E6)?(?:\u628A|\u5C06)?(?:\u8FD9\u6BB5|\u4E0B\u9762|\u4EE5\u4E0B)?(?:\u8BDD|\u6587\u672C|\u5185\u5BB9)?(?:\u7FFB\u8BD1\u6210|\u8BD1\u6210|\u7FFB\u6210|\u7FFB\u8BD1\u4E3A|\u8BD1\u4E3A|\u7528|\u6539\u6210|\u6362\u6210)\\s*(${LANG})\\s*[:\uFF1A,\uFF0C]\\s*([\\s\\S]+)$`,
   "i"
 );
-var INLINE_TRANSLATE_EN = new RegExp(`^translate\\s+(?:this\\s+|the\\s+following\\s+)?(?:in)?to\\s+(${LANG})\\s*[:\uFF1A,]\\s*([\\s\\S]+)$`, "i");
+var INLINE_TRANSLATE_EN = new RegExp(
+  `^translate\\s+(?:this\\s+|the\\s+following\\s+)?(?:in)?to\\s+(${LANG})\\s*[:\uFF1A,]\\s*([\\s\\S]+)$`,
+  "i"
+);
+var INLINE_PAIR_TRANSLATE = new RegExp(
+  `^(?:\u8BF7|\u5E2E\u6211|\u9EBB\u70E6)?(?:\u4ECE|\u628A|\u5C06)?\\s*(${PAIR_LANG})\\s*(?:\u7FFB\u8BD1\u6210|\u7FFB\u8BD1\u4E3A|\u8BD1\u6210|\u8BD1\u4E3A|\u8BD1|\u7FFB\u6210|\u7FFB\u4E3A|\u7FFB|\u8F6C\u6210|\u8F6C\u4E3A|\u8F6C|\u5230|->|\u2192|=>)\\s*(${PAIR_LANG})\\s*[:\uFF1A,\uFF0C]\\s*([\\s\\S]+)$`,
+  "i"
+);
+var INLINE_PAIR_TRANSLATE_EN = new RegExp(
+  `^(?:translate\\s+)?(?:from\\s+)?(${LANG})\\s+(?:to|->|\u2192|=>)\\s+(${LANG})\\s*[:\uFF1A,]\\s*([\\s\\S]+)$`,
+  "i"
+);
+var AUTO_PAIR_EXPLICIT = new RegExp(
+  `^${SWITCH_PREFIX}\\s*(${PAIR_LANG})\\s*(?:\u548C|\u4E0E|\u3001|/|\u21C4|\u2194|<->|<=>)?\\s*(${PAIR_LANG})\\s*(?:\u81EA\u52A8|\u667A\u80FD|\u53CC\u5411)?(?:\u4E92\u8BD1|\u5BF9\u8BD1|\u4E92\u7FFB)${SWITCH_SUFFIX}$`,
+  "i"
+);
+var AUTO_PAIR_ARROW = new RegExp(
+  `^${SWITCH_PREFIX}\\s*(${PAIR_LANG})\\s*(?:\u21C4|\u2194|<->|<=>)\\s*(${PAIR_LANG})\\s*${SWITCH_SUFFIX}$`,
+  "i"
+);
+var AUTO_PAIR_GENERIC = new RegExp(
+  `^(?:${SWITCH_PREFIX}\\s*(?:(?:\u81EA\u52A8|\u667A\u80FD|\u53CC\u5411)(?:\u4E92\u8BD1|\u7FFB\u8BD1|\u5BF9\u8BD1|\u5207\u6362|\u6A21\u5F0F)|\u4E92\u8BD1(?:\u6A21\u5F0F)?|\u4E2D\u82F1\u6587\u4E92\u8BD1)|(?:\u8BF7|\u5E2E\u6211|\u9EBB\u70E6|\u73B0\u5728)?(?:\u5207\u6362\u6210|\u5207\u6362\u4E3A|\u5207\u6362\u5230|\u5207\u56DE|\u5207\u5230|\u6062\u590D|\u5F00\u542F|\u7528)\\s*\u81EA\u52A8)\\s*${SWITCH_SUFFIX}$`,
+  "i"
+);
+var SWAP_DIRECTION = /^(?:(?:请|帮我|麻烦|现在)?(?:把语言|把方向|语言|方向)?(?:对调|互换|交换|调换|反转|颠倒)|(?:请|帮我|麻烦|现在)?(?:反过来|反向(?:翻译)?|切换方向|换个方向|换方向|调换方向|互换语言|对调语言)|(?:swap|flip|reverse)(?:\s+(?:languages?|direction))?)\s*(?:一下|吧|了)?\s*[。.!！?？]?$/i;
+var PAIR_DIRECTION_ZH = new RegExp(
+  `^${SWITCH_PREFIX}\\s*(?:\u4ECE|\u628A|\u5C06)?\\s*(${PAIR_LANG})\\s*(?:\u7FFB\u8BD1\u6210|\u7FFB\u8BD1\u4E3A|\u8BD1\u6210|\u8BD1\u4E3A|\u8BD1|\u7FFB\u6210|\u7FFB\u4E3A|\u7FFB|\u8F6C\u6210|\u8F6C\u4E3A|\u8F6C|\u5230|->|\u2192|=>)\\s*(${PAIR_LANG})\\s*${SWITCH_SUFFIX}$`,
+  "i"
+);
+var PAIR_DIRECTION_EN = new RegExp(
+  `^(?:(?:please\\s+)?(?:switch(?:\\s+to)?|change(?:\\s+to)?|set(?:\\s+to)?|use|translate)?\\s*)?(?:from\\s+)?(${LANG})\\s+(?:to|->|\u2192|=>)\\s+(${LANG})(?:\\s+(?:mode|translation))?\\s*[.!?]?$`,
+  "i"
+);
 var PERSIST_HINT = /(默认|以後|以后|今后|之後|之后|下次|每次都|always|default|from now on)/i;
 var PERSIST_TARGET = new RegExp(
   `(?:\u9ED8\u8BA4(?:\u76EE\u6807)?\u8BED\u8A00\\s*(?:\u8BBE\u7F6E?\u4E3A|\u8BBE\u4E3A|\u6539\u6210|\u6539\u4E3A|\u6362\u6210)\\s*(${LANG})|(?:\u4EE5\u540E|\u4ECA\u540E|\u4E4B\u540E|\u4E0B\u6B21|\u6BCF\u6B21\u90FD)?\\s*(?:\u90FD)?\\s*(?:\u9ED8\u8BA4)?\\s*(?:\u7FFB\u8BD1\u6210|\u8BD1\u6210|\u7FFB\u8BD1\u4E3A|\u8BD1\u4E3A|\u6539\u6210|\u6362\u6210|\u8F93\u51FA|\u7528)\\s*(${LANG}))`,
   "i"
 );
-var PERSIST_TARGET_EN = new RegExp(`(?:default(?:\\s+target)?\\s+language\\s+(?:to|as)|(?:always|by default)\\s+translate\\s+(?:in)?to)\\s+(${LANG})`, "i");
-var SESSION_TARGET = new RegExp(
-  `^(?:\u8BF7|\u5E2E\u6211|\u9EBB\u70E6)?(?:\u628A|\u5C06)?(?:\u5B83|\u8FD9\u6BB5|\u8FD9\u53E5\u8BDD|\u6587\u672C|\u5185\u5BB9)?\\s*(?:\u7FFB\u8BD1\u6210|\u8BD1\u6210|\u7FFB\u6210|\u7FFB\u8BD1\u4E3A|\u8BD1\u4E3A|\u6539\u6210|\u6362\u6210|\u7528|\u8F93\u51FA)\\s*(${LANG})(?:\u7248\u672C|\u7248|\u7684)?\\s*[\u3002.!\uFF01]?\\s*$`,
+var PERSIST_TARGET_EN = new RegExp(
+  `(?:default(?:\\s+target)?\\s+language\\s+(?:to|as)|(?:always|by default)\\s+translate\\s+(?:in)?to)\\s+(${LANG})`,
   "i"
 );
-var SESSION_TARGET_EN = new RegExp(`^(?:translate\\s+(?:it\\s+|this\\s+)?(?:in)?to|switch\\s+to|use|in)\\s+(${LANG})\\s*[.!]?$`, "i");
-var FROM_TO = new RegExp(`^\u4ECE\\s*(${LANG})\\s*(?:\u7FFB\u8BD1\u6210|\u8BD1\u6210|\u7FFB\u6210|\u7FFB\u8BD1\u4E3A|\u8BD1\u4E3A)\\s*(${LANG})\\s*[\u3002.!\uFF01]?$`, "i");
+var SESSION_TARGET = new RegExp(
+  `^(?:(?:\u8BF7|\u5E2E\u6211|\u7ED9\u6211|\u9EBB\u70E6|\u73B0\u5728|\u63A5\u4E0B\u6765|\u4E0B\u9762|\u5148)?(?:\u6211\u60F3|\u6211\u8981|\u80FD\u4E0D\u80FD|\u53EF\u4EE5)?(?:\u5E2E\u6211|\u7ED9\u6211|\u8BF7)?(?:\u628A|\u5C06)?(?:\u5B83|\u8FD9\u6BB5|\u8FD9\u53E5\u8BDD|\u6587\u672C|\u5185\u5BB9)?\\s*(?:\u5207\u6362\u6210|\u5207\u6362\u4E3A|\u5207\u6362\u5230|\u5207\u5230|\u5207\u56DE|\u7FFB\u8BD1\u6210|\u8BD1\u6210|\u7FFB\u6210|\u7FFB\u8BD1\u4E3A|\u8BD1\u4E3A|\u6539\u6210|\u6539\u4E3A|\u6539\u56DE|\u6362\u6210|\u6362\u56DE|\u8F6C\u6210|\u8F6C\u4E3A|\u7528|\u8F93\u51FA)\\s*(${LANG})(?:\u7248\u672C|\u7248|\u7684)?|(?:\u8BF7|\u5E2E\u6211|\u7ED9\u6211|\u9EBB\u70E6|\u73B0\u5728)?(?:\u6211\u60F3|\u6211\u8981)\\s*(${LANG}))\\s*(?:\u5427|\u4E00\u4E0B|\u4E86|\u5417)?\\s*[\u3002.!\uFF01?\uFF1F]?\\s*$`,
+  "i"
+);
+var SESSION_TARGET_EN = new RegExp(
+  `^(?:translate\\s+(?:it\\s+|this\\s+)?(?:in)?to|switch\\s+to|change\\s+to|use|in)\\s+(${LANG})\\s*[.!?]?$`,
+  "i"
+);
 var SOURCE_ONLY = new RegExp(`^(?:\u4ECE|\u7531)\\s*(${LANG})\\s*(?:\u7FFB\u8BD1|\u8BD1|\u7FFB)?\\s*[\u3002.!\uFF01]?$`, "i");
-var SOURCE_SET = new RegExp(`(?:\u6E90\u8BED\u8A00|\u539F\u6587\u8BED\u8A00|\u6E90\u6587\u672C\u8BED\u8A00|\u539F\u6587)\\s*(?:\u662F|\u4E3A|\u8BBE\u4E3A|\u8BBE\u7F6E\u6210|\u8BBE\u7F6E\u4E3A|\u6539\u6210|\u6539\u4E3A|\u6362\u6210)?\\s*(${LANG}|\u81EA\u52A8|auto)`, "i");
+var SOURCE_SET = new RegExp(
+  `(?:\u6E90\u8BED\u8A00|\u539F\u6587\u8BED\u8A00|\u6E90\u6587\u672C\u8BED\u8A00|\u539F\u6587)\\s*(?:\u662F|\u4E3A|\u8BBE\u4E3A|\u8BBE\u7F6E\u6210|\u8BBE\u7F6E\u4E3A|\u6539\u6210|\u6539\u4E3A|\u6362\u6210)?\\s*(${LANG}|\u81EA\u52A8|auto)`,
+  "i"
+);
 var SOURCE_SET_EN = new RegExp(`source\\s+language\\s*(?:is|to|as)?\\s*(${LANG}|auto)`, "i");
 var RETRANSLATE = /^(?:重新翻译|重译|再翻译一遍|再译一次|重新译一遍|重新翻一下|再翻一次|重新翻译一遍)(?:一下)?[。.!！]?$/;
-var RETRANSLATE_LANG = new RegExp(`^(?:\u91CD\u65B0(?:\u7FFB\u8BD1|\u8BD1|\u7FFB)|\u518D(?:\u7FFB\u8BD1|\u8BD1|\u7FFB)\u4E00\u904D)(?:\u6210|\u4E3A|\u5230)?\\s*(${LANG})\\s*[\u3002.!\uFF01]?$`, "i");
+var RETRANSLATE_LANG = new RegExp(
+  `^(?:\u91CD\u65B0(?:\u7FFB\u8BD1|\u8BD1|\u7FFB)|\u518D(?:\u7FFB\u8BD1|\u8BD1|\u7FFB)\u4E00\u904D)(?:\u6210|\u4E3A|\u5230)?\\s*(${LANG})\\s*[\u3002.!\uFF01]?$`,
+  "i"
+);
 var PRESERVE = /(保留|不要翻译|别翻译|不翻译|不用翻译|原样|保持不变|不要改|别改|keep|preserve|do not translate|don't translate|leave .* unchanged)/i;
 var REVISE = /(润色|润饰|优化|改进|修改|调整|改写|换一种说法|换个说法|polish|refine|rewrite|rephrase|improve)/i;
 var STYLE_RULES = [
@@ -828,12 +1112,15 @@ var STYLE_RULES = [
   { pattern: /(口语|随意|轻松|通俗|日常|活泼|casual|informal|colloquial)/i, patch: { register: "casual" }, label: "\u53E3\u8BED\u5316" },
   { pattern: /(直译|逐字|字面|literal)/i, patch: { literalness: "literal" }, label: "\u504F\u76F4\u8BD1" },
   { pattern: /(意译|地道|自然|流畅|idiomatic|natural|fluent)/i, patch: { literalness: "free" }, label: "\u504F\u610F\u8BD1" },
-  { pattern: /(简洁|简短|精简|简短|concise|shorter)/i, patch: { extra: ["\u8BD1\u6587\u5C3D\u91CF\u7B80\u6D01"] }, label: "\u7B80\u6D01" },
+  { pattern: /(简洁|简短|精简|concise|shorter)/i, patch: { extra: ["\u8BD1\u6587\u5C3D\u91CF\u7B80\u6D01"] }, label: "\u7B80\u6D01" },
   { pattern: /(详细|详尽|展开|detailed)/i, patch: { extra: ["\u8BD1\u6587\u53EF\u9002\u5EA6\u5C55\u5F00\uFF0C\u4FDD\u6301\u4FE1\u606F\u5B8C\u6574"] }, label: "\u8BE6\u5C3D" }
 ];
-var INSTRUCTION_SHAPE = /(再|更|请|一点|一些|些|点|吧|改成|变得|调整|稍微|略微|一点|make it|more|less)/i;
+var INSTRUCTION_SHAPE = /(再|更|请|一点|一些|些|点|吧|改成|变得|调整|稍微|略微|make it|more|less)/i;
 function resolve(token) {
   return findLanguage(token);
+}
+function resolvePair(token) {
+  return findPairLanguage(token);
 }
 function isShort(text, limit = SHORT_LIMIT) {
   return text.length <= limit;
@@ -841,16 +1128,51 @@ function isShort(text, limit = SHORT_LIMIT) {
 function routeIntent(input) {
   const text = input.trim();
   if (!text) return { kind: "translate", text: "" };
+  const inlinePair = INLINE_PAIR_TRANSLATE.exec(text) ?? INLINE_PAIR_TRANSLATE_EN.exec(text);
+  if (inlinePair && inlinePair[1] && inlinePair[2] && inlinePair[3]) {
+    const source = resolvePair(inlinePair[1]);
+    const target = resolvePair(inlinePair[2]);
+    if (source && target && source.code !== target.code) {
+      return {
+        kind: "translate",
+        text: inlinePair[3].trim(),
+        sourceLanguage: source.code,
+        targetLanguage: target.code
+      };
+    }
+  }
   const inline = INLINE_TRANSLATE.exec(text) ?? INLINE_TRANSLATE_EN.exec(text);
   if (inline && inline[1] && inline[2]) {
     const lang = resolve(inline[1]);
     if (lang) return { kind: "translate", text: inline[2].trim(), targetLanguage: lang.code };
   }
-  const fromTo = FROM_TO.exec(text);
-  if (fromTo && fromTo[1] && fromTo[2]) {
-    const source = resolve(fromTo[1]);
-    const target = resolve(fromTo[2]);
-    if (source && target) return { kind: "set_target", language: target, persist: false, source };
+  if (isShort(text, 36)) {
+    const autoPairMatch = AUTO_PAIR_EXPLICIT.exec(text) ?? AUTO_PAIR_ARROW.exec(text);
+    if (autoPairMatch && autoPairMatch[1] && autoPairMatch[2]) {
+      const first = resolvePair(autoPairMatch[1]);
+      const second = resolvePair(autoPairMatch[2]);
+      if (first && second && first.code !== second.code) {
+        return { kind: "set_auto_pair", pair: [first, second] };
+      }
+    }
+    if (AUTO_PAIR_GENERIC.test(text)) {
+      const zh = resolve("zh");
+      const en = resolve("en");
+      if (zh && en) return { kind: "set_auto_pair", pair: [zh, en] };
+    }
+  }
+  if (isShort(text, 24) && SWAP_DIRECTION.test(text)) {
+    return { kind: "swap_languages" };
+  }
+  if (isShort(text, 40)) {
+    const pairMatch = PAIR_DIRECTION_ZH.exec(text) ?? PAIR_DIRECTION_EN.exec(text);
+    if (pairMatch && pairMatch[1] && pairMatch[2]) {
+      const source = resolvePair(pairMatch[1]);
+      const target = resolvePair(pairMatch[2]);
+      if (source && target && source.code !== target.code) {
+        return { kind: "set_target", language: target, persist: false, source };
+      }
+    }
   }
   if (isShort(text, 40) && PERSIST_HINT.test(text)) {
     const persist = PERSIST_TARGET.exec(text) ?? PERSIST_TARGET_EN.exec(text);
@@ -866,10 +1188,13 @@ function routeIntent(input) {
     if (lang) return { kind: "retranslate", targetLanguage: lang.code };
   }
   if (RETRANSLATE.test(text)) return { kind: "retranslate" };
-  const sessionTarget = SESSION_TARGET.exec(text) ?? SESSION_TARGET_EN.exec(text);
-  if (sessionTarget && sessionTarget[1]) {
-    const lang = resolve(sessionTarget[1]);
-    if (lang) return { kind: "set_target", language: lang, persist: false };
+  if (isShort(text, 36)) {
+    const sessionTarget = SESSION_TARGET.exec(text) ?? SESSION_TARGET_EN.exec(text);
+    const token = sessionTarget?.[1] ?? sessionTarget?.[2];
+    if (token) {
+      const lang = resolve(token);
+      if (lang) return { kind: "set_target", language: lang, persist: false };
+    }
   }
   if (/(源语言|原文语言|原文|source language)/i.test(text) && isShort(text, 40)) {
     const sourceMatch = SOURCE_SET.exec(text) ?? SOURCE_SET_EN.exec(text);
@@ -1800,33 +2125,316 @@ function reportError(io, error, secrets = []) {
 // src/repl.ts
 import readline from "readline";
 
+// src/turn.ts
+function resolveEffectivePrefs(text, prefs, override) {
+  if (override?.targetLanguage) {
+    return {
+      ...prefs,
+      autoPair: null,
+      targetLanguage: override.targetLanguage,
+      sourceLanguage: override.sourceLanguage ?? prefs.sourceLanguage
+    };
+  }
+  if (prefs.autoPair) {
+    const detected = resolveAutoPairDirection(text, prefs.autoPair);
+    return {
+      ...prefs,
+      autoPair: null,
+      sourceLanguage: detected.sourceLanguage,
+      targetLanguage: detected.targetLanguage
+    };
+  }
+  return prefs;
+}
+function swapSessionDirection(prefs) {
+  if (prefs.autoPair) {
+    const desc = formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair);
+    return {
+      swapped: false,
+      message: `\u5F53\u524D\u5DF2\u662F${desc}\uFF0C\u8F93\u5165\u4E2D\u6587\u6216\u82F1\u6587\u4F1A\u81EA\u52A8\u4E92\u8BD1\uFF1B\u5982\u9700\u9501\u5B9A\u5355\u5411\uFF0C\u8BF7\u76F4\u63A5\u8BF4\u300C\u6C49\u8BD1\u82F1\u300D\u6216\u300C\u82F1\u8BD1\u6C49\u300D\u3002`
+    };
+  }
+  if (prefs.sourceLanguage !== "auto" && prefs.sourceLanguage !== prefs.targetLanguage) {
+    const prevSource = prefs.sourceLanguage;
+    prefs.sourceLanguage = prefs.targetLanguage;
+    prefs.targetLanguage = prevSource;
+  } else if (prefs.targetLanguage === "zh") {
+    prefs.sourceLanguage = "zh";
+    prefs.targetLanguage = "en";
+  } else if (prefs.targetLanguage === "en") {
+    prefs.sourceLanguage = "en";
+    prefs.targetLanguage = "zh";
+  } else {
+    prefs.sourceLanguage = prefs.targetLanguage;
+    prefs.targetLanguage = "zh";
+  }
+  return {
+    swapped: true,
+    message: `\u5DF2\u5BF9\u8C03\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`
+  };
+}
+function shouldAutoRetranslate(last, nextSource, nextTarget) {
+  if (last.targetLanguage === nextTarget) return false;
+  if (nextSource === "auto") return true;
+  const sourceScript = scriptOf(nextSource);
+  const targetScript = scriptOf(nextTarget);
+  if (!sourceScript || !targetScript || sourceScript === targetScript) return true;
+  const detected = resolveAutoPairDirection(last.source, [nextSource, nextTarget]);
+  return detected.sourceLanguage === nextSource;
+}
+function recordTurn(ctx, source, outcome, targetLanguage) {
+  const turn = { source, translation: outcome.text, targetLanguage, at: Date.now() };
+  ctx.session.record(turn);
+  emitTranslation(ctx.io, outcome.text);
+  for (const warning of outcome.warnings) warn(ctx.io, warning);
+}
+async function translateAndRecord(ctx, source, prefs, signal) {
+  const outcome = await ctx.service.translate(source, prefs, signal);
+  recordTurn(ctx, source, outcome, prefs.targetLanguage);
+}
+async function retranslateLast(ctx, signal) {
+  const last = ctx.session.last;
+  if (!last) return;
+  const effective = resolveEffectivePrefs(last.source, ctx.session.prefs);
+  await translateAndRecord(ctx, last.source, effective, signal);
+}
+async function handleNaturalLanguage(line, ctx, signal) {
+  const fileRefs = extractFileReferences(line);
+  if (fileRefs.length > 0) {
+    if (!ctx.translateFile) {
+      throw new Error("\u5F53\u524D\u4F1A\u8BDD\u672A\u542F\u7528\u6587\u4EF6\u7FFB\u8BD1");
+    }
+    await ctx.translateFile(fileRefs, stripFileReferences(line), signal);
+    return;
+  }
+  const intent = routeIntent(line);
+  const prefs = ctx.session.prefs;
+  switch (intent.kind) {
+    case "translate": {
+      if (!intent.text.trim()) {
+        info(ctx.io, "\u8BF7\u8F93\u5165\u8981\u7FFB\u8BD1\u7684\u6587\u672C\uFF0C\u6216\u8F93\u5165 /help \u67E5\u770B\u7528\u6CD5\u3002");
+        return;
+      }
+      const effective = resolveEffectivePrefs(intent.text, prefs, {
+        targetLanguage: intent.targetLanguage,
+        sourceLanguage: intent.sourceLanguage
+      });
+      await translateAndRecord(ctx, intent.text, effective, signal);
+      return;
+    }
+    case "set_auto_pair": {
+      prefs.autoPair = [intent.pair[0].code, intent.pair[1].code];
+      prefs.sourceLanguage = "auto";
+      prefs.targetLanguage = intent.pair[0].code;
+      info(
+        ctx.io,
+        `\u5DF2\u5207\u6362\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`
+      );
+      return;
+    }
+    case "swap_languages": {
+      const result = swapSessionDirection(prefs);
+      info(ctx.io, result.message);
+      if (result.swapped && ctx.session.last && shouldAutoRetranslate(ctx.session.last, prefs.sourceLanguage, prefs.targetLanguage)) {
+        await retranslateLast(ctx, signal);
+      }
+      return;
+    }
+    case "set_target": {
+      prefs.autoPair = null;
+      prefs.targetLanguage = intent.language.code;
+      if (intent.source) {
+        prefs.sourceLanguage = intent.source.code;
+      } else if (prefs.sourceLanguage === intent.language.code) {
+        prefs.sourceLanguage = "auto";
+      }
+      if (intent.persist) {
+        await ctx.savePrefs(prefs);
+        info(ctx.io, `\u5DF2\u5C06\u5F53\u524D\u4F1A\u8BDD\u9ED8\u8BA4\u76EE\u6807\u8BED\u8A00\u8BBE\u4E3A${intent.language.label}\uFF08\u5168\u65B0\u542F\u52A8\u6A21\u5F0F\uFF0C\u4EC5\u672C\u6B21\u4F1A\u8BDD\u751F\u6548\uFF09`);
+        return;
+      }
+      if (intent.source) {
+        info(
+          ctx.io,
+          `\u5DF2\u5207\u6362\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`
+        );
+      } else {
+        info(ctx.io, `\u672C\u6B21\u4F1A\u8BDD\u76EE\u6807\u8BED\u8A00\uFF1A${intent.language.label}`);
+      }
+      if (ctx.session.last && shouldAutoRetranslate(ctx.session.last, prefs.sourceLanguage, prefs.targetLanguage)) {
+        await retranslateLast(ctx, signal);
+      }
+      return;
+    }
+    case "set_source": {
+      prefs.autoPair = null;
+      prefs.sourceLanguage = intent.language ? intent.language.code : "auto";
+      if (prefs.sourceLanguage !== "auto" && prefs.sourceLanguage === prefs.targetLanguage) {
+        prefs.targetLanguage = prefs.sourceLanguage === "zh" ? "en" : "zh";
+      }
+      info(ctx.io, `\u6E90\u8BED\u8A00\uFF1A${languageLabel(prefs.sourceLanguage)}\uFF08\u5F53\u524D\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}\uFF09`);
+      if (ctx.session.last && shouldAutoRetranslate(ctx.session.last, prefs.sourceLanguage, prefs.targetLanguage)) {
+        await retranslateLast(ctx, signal);
+      }
+      return;
+    }
+    case "set_style": {
+      prefs.style = mergeStyle(prefs.style, intent.patch);
+      info(ctx.io, `\u6587\u4F53\u5DF2\u8C03\u6574\u4E3A${intent.label}\uFF08${describeStyle(prefs.style)}\uFF09`);
+      await retranslateLast(ctx, signal);
+      return;
+    }
+    case "add_preserve": {
+      if (!prefs.preserve.includes(intent.rule)) {
+        prefs.preserve = [...prefs.preserve, intent.rule].slice(-12);
+      }
+      info(ctx.io, `\u5DF2\u6DFB\u52A0\u4FDD\u7559\u89C4\u5219\uFF1A${intent.rule}`);
+      dim(ctx.io, "\u8F93\u5165\u201C\u91CD\u65B0\u7FFB\u8BD1\u201D\u53EF\u8BA9\u89C4\u5219\u4F5C\u7528\u4E8E\u4E0A\u4E00\u6BB5\u539F\u6587\u3002");
+      return;
+    }
+    case "retranslate": {
+      const last = ctx.session.last;
+      if (!last) {
+        warn(ctx.io, "\u5F53\u524D\u4F1A\u8BDD\u8FD8\u6CA1\u6709\u53EF\u91CD\u65B0\u7FFB\u8BD1\u7684\u539F\u6587\u3002");
+        return;
+      }
+      const effective = resolveEffectivePrefs(
+        last.source,
+        prefs,
+        intent.targetLanguage ? { targetLanguage: intent.targetLanguage } : void 0
+      );
+      await translateAndRecord(ctx, last.source, effective, signal);
+      return;
+    }
+    case "revise": {
+      const last = ctx.session.last;
+      if (!last) {
+        warn(ctx.io, "\u5F53\u524D\u4F1A\u8BDD\u8FD8\u6CA1\u6709\u53EF\u4FEE\u6539\u7684\u8BD1\u6587\uFF0C\u8BF7\u5148\u8F93\u5165\u8981\u7FFB\u8BD1\u7684\u6587\u672C\u3002");
+        return;
+      }
+      const effective = resolveEffectivePrefs(last.source, prefs, {
+        targetLanguage: last.targetLanguage
+      });
+      const outcome = await ctx.service.revise(
+        { source: last.source, translation: last.translation },
+        intent.instruction,
+        effective,
+        signal
+      );
+      recordTurn(ctx, last.source, outcome, effective.targetLanguage);
+      return;
+    }
+  }
+}
+
 // src/commands.ts
 var HELP_LINES = [
-  "\u76F4\u63A5\u8F93\u5165\u6587\u672C\u5373\u53EF\u7FFB\u8BD1\uFF0C\u4E5F\u53EF\u4EE5\u7528\u81EA\u7136\u8BED\u8A00\u4E0B\u6307\u4EE4\uFF1A",
-  "  Hello, how are you?        \u7FFB\u8BD1\u6210\u5F53\u524D\u9ED8\u8BA4\u8BED\u8A00",
-  "  \u7FFB\u8BD1\u6210\u65E5\u8BED                  \u5207\u6362\u672C\u6B21\u4F1A\u8BDD\u76EE\u6807\u8BED\u8A00",
-  "  \u4ECE\u65E5\u8BED\u7FFB\u8BD1\u6210\u4E2D\u6587             \u540C\u65F6\u6307\u5B9A\u6E90\u8BED\u8A00\u548C\u76EE\u6807\u8BED\u8A00",
+  "\u9ED8\u8BA4\u5F00\u542F\u300C\u4E2D\u21C4\u82F1\u300D\u81EA\u52A8\u4E92\u8BD1\uFF08\u8F93\u5165\u4E2D\u6587\u81EA\u52A8\u8BD1\u82F1\u6587\uFF0C\u8F93\u5165\u82F1\u6587\u81EA\u52A8\u8BD1\u4E2D\u6587\uFF09\uFF0C\u4E5F\u53EF\u4EE5\u968F\u65F6\u7528\u81EA\u7136\u8BED\u8A00\u5207\u6362\uFF1A",
+  "  Hello, how are you?        \u81EA\u52A8\u82F1\u8BD1\u6C49\uFF1B\u8F93\u5165\u4E2D\u6587\u81EA\u52A8\u6C49\u8BD1\u82F1",
+  "  \u6C49\u8BD1\u82F1 / \u82F1\u8BD1\u6C49 / \u4E2D\u8BD1\u82F1     \u9501\u5B9A\u5355\u5411\u7FFB\u8BD1\u65B9\u5411\uFF08\u652F\u6301 \u5207\u6362\u6C49\u8BD1\u82F1 / \u6211\u60F3\u82F1\u8BD1\u6C49 \u7B49\u53E3\u8BED\uFF09",
+  "  \u4E2D\u82F1\u4E92\u8BD1 / \u81EA\u52A8\u4E92\u8BD1          \u5207\u56DE\u53CC\u5411\u81EA\u52A8\u4E92\u8BD1\uFF08\u4E5F\u652F\u6301 \u4E2D\u65E5\u4E92\u8BD1 \u7B49\u8BED\u8A00\u5BF9\uFF09",
+  "  \u53CD\u8FC7\u6765 / \u5BF9\u8C03 / \u5207\u6362\u65B9\u5411     \u4E00\u952E\u53CD\u8F6C\u5F53\u524D\u6E90\u8BED\u8A00\u4E0E\u76EE\u6807\u8BED\u8A00",
+  "  \u7FFB\u8BD1\u6210\u65E5\u8BED / \u5207\u5230\u82F1\u6587        \u5207\u6362\u672C\u6B21\u4F1A\u8BDD\u76EE\u6807\u8BED\u8A00",
+  "  \u6C49\u8BD1\u82F1\uFF1A\u4ECA\u5929\u5929\u6C14\u771F\u597D         \u5355\u6B21\u6309\u6307\u5B9A\u65B9\u5411\u7FFB\u8BD1\u5192\u53F7\u540E\u7684\u6587\u672C",
   "  \u518D\u6B63\u5F0F\u4E00\u70B9 / \u66F4\u53E3\u8BED\u5316\u4E00\u4E9B     \u8C03\u6574\u6587\u4F53\u5E76\u91CD\u8BD1\u4E0A\u4E00\u6BB5",
   "  \u76F4\u8BD1\u4E00\u70B9 / \u610F\u8BD1\u4E00\u70B9          \u8C03\u6574\u76F4\u8BD1\u7A0B\u5EA6",
   "  \u6DA6\u8272\u4E00\u4E0B / \u6362\u4E2A\u8BF4\u6CD5          \u57FA\u4E8E\u4E0A\u4E00\u7248\u8BD1\u6587\u4FEE\u6539",
   "  \u91CD\u65B0\u7FFB\u8BD1 / \u91CD\u65B0\u7FFB\u8BD1\u6210\u82F1\u6587     \u91CD\u8BD1\u4E0A\u4E00\u6BB5\u539F\u6587",
   "  \u4FDD\u7559\u4EE3\u7801\u548C\u53D8\u91CF\u540D\u4E0D\u7FFB\u8BD1        \u6DFB\u52A0\u4FDD\u7559\u89C4\u5219",
-  "  \u4EE5\u540E\u9ED8\u8BA4\u7FFB\u8BD1\u6210\u82F1\u6587           \u66F4\u65B0\u5F53\u524D\u4F1A\u8BDD\u9ED8\u8BA4\u76EE\u6807\u8BED\u8A00\uFF08\u5168\u65B0\u542F\u52A8\u6A21\u5F0F\u4E0B\u4EC5\u672C\u6B21\u751F\u6548\uFF09",
   "",
   "\u659C\u6760\u547D\u4EE4\uFF08\u4E0D\u6D88\u8017\u7FFB\u8BD1\u8BF7\u6C42\uFF09\uFF1A",
+  "  /to <\u8BED\u8A00>        \u5FEB\u6377\u5207\u6362\u76EE\u6807\u8BED\u8A00\uFF08\u5982 /to en\u3001/to zh\u3001/to ja\u3001/to auto\uFF09",
+  "  /lang [\u65B9\u5411]      \u67E5\u770B\u6216\u5207\u6362\u65B9\u5411\uFF08\u5982 /lang auto\u3001/lang zh-en\u3001/lang en-zh\u3001/lang zh<->ja\uFF09",
+  "  /swap             \u4E00\u952E\u5BF9\u8C03\u5F53\u524D\u6E90\u8BED\u8A00\u4E0E\u76EE\u6807\u8BED\u8A00",
   "  /model            \u4ECE\u672C\u6B21\u53EF\u8FDE\u901A\u6A21\u578B\u4E2D\u641C\u7D22\u5E76\u5207\u6362",
   "  /model refresh    \u91CD\u65B0\u62C9\u53D6\u5E76\u6D4B\u8BD5\u6A21\u578B\u8FDE\u901A\u6027\uFF08\u4EC5\u4FDD\u7559\u53EF\u8FDE\u901A\u6A21\u578B\uFF09",
   "  /model test       \u91CD\u65B0\u6D4B\u8BD5\u5F53\u524D\u6A21\u578B\u8FDE\u901A\u6027",
   "  /preset           \u5217\u51FA\u6587\u4F53\u9884\u8BBE",
   "  /preset <\u540D\u79F0>    \u5E94\u7528\u6587\u4F53\u9884\u8BBE",
   "  /preset save <\u540D\u79F0> \u5C06\u5F53\u524D\u6587\u4F53\u4FDD\u5B58\u4E3A\u672C\u6B21\u4F1A\u8BDD\u9884\u8BBE",
-  "  /status           \u67E5\u770B\u6A21\u578B\u3001\u8BED\u8A00\u3001\u6587\u4F53\u4E0E\u53EF\u8FDE\u901A\u6A21\u578B\u72B6\u6001",
+  "  /status           \u67E5\u770B\u6A21\u578B\u3001\u65B9\u5411\u3001\u6587\u4F53\u4E0E\u53EF\u8FDE\u901A\u6A21\u578B\u72B6\u6001",
   "  /clear            \u6E05\u7A7A\u5F53\u524D\u4F1A\u8BDD\u4E0A\u4E0B\u6587",
   "  /help             \u663E\u793A\u672C\u5E2E\u52A9",
   "  /exit             \u9000\u51FA\uFF08Ctrl+D \u540C\u6837\u9000\u51FA\uFF09",
   "",
   "\u9690\u79C1\u4E0E\u72B6\u6001\uFF1A\u6BCF\u6B21\u7EC8\u7AEF\u542F\u52A8\u5747\u4E3A\u5168\u65B0\u72B6\u6001\uFF0C\u4E0D\u8BFB\u5199\u672C\u5730\u914D\u7F6E\u4E0E\u6A21\u578B\u7F13\u5B58\uFF1B\u539F\u6587\u4F1A\u53D1\u9001\u5230\u7FFB\u8BD1\u670D\u52A1\uFF0C\u4E2A\u4EBA API Key \u4EC5\u4ECE\u73AF\u5883\u53D8\u91CF\u8BFB\u53D6\u3002"
 ];
+function applyAutoPair(prefs, firstCode, secondCode) {
+  prefs.autoPair = [firstCode, secondCode];
+  prefs.sourceLanguage = "auto";
+  prefs.targetLanguage = firstCode;
+}
+function applySingleTarget(prefs, targetCode, sourceCode) {
+  prefs.autoPair = null;
+  prefs.targetLanguage = targetCode;
+  if (sourceCode) {
+    prefs.sourceLanguage = sourceCode;
+  } else if (prefs.sourceLanguage === targetCode) {
+    prefs.sourceLanguage = "auto";
+  }
+}
+function handleToCommand(args, ctx) {
+  const prefs = ctx.session.prefs;
+  const raw = args.join(" ").trim();
+  if (!raw) {
+    info(ctx.io, `\u5F53\u524D\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`);
+    dim(ctx.io, "\u7528\u6CD5\uFF1A/to en\uFF08\u82F1\u6587\uFF09 \xB7 /to zh\uFF08\u4E2D\u6587\uFF09 \xB7 /to ja\uFF08\u65E5\u8BED\uFF09 \xB7 /to auto\uFF08\u4E2D\u82F1\u81EA\u52A8\u4E92\u8BD1\uFF09");
+    return;
+  }
+  if (/^(?:auto|自动|互译|中英|中英互译)$/i.test(raw)) {
+    applyAutoPair(prefs, "zh", "en");
+    success(ctx.io, `\u5DF2\u5207\u6362\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`);
+    return;
+  }
+  const lang = findPairLanguage(raw);
+  if (!lang) {
+    warn(ctx.io, `\u65E0\u6CD5\u8BC6\u522B\u76EE\u6807\u8BED\u8A00\uFF1A${raw}\u3002\u793A\u4F8B\uFF1A/to en\u3001/to zh\u3001/to \u65E5\u8BED\u3001/to auto`);
+    return;
+  }
+  applySingleTarget(prefs, lang.code);
+  success(ctx.io, `\u5DF2\u5207\u6362\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`);
+}
+function handleLangCommand(args, ctx) {
+  const prefs = ctx.session.prefs;
+  const raw = args.join(" ").trim();
+  if (!raw) {
+    info(ctx.io, `\u5F53\u524D\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`);
+    dim(ctx.io, "\u793A\u4F8B\uFF1A/lang auto\uFF08\u4E2D\u21C4\u82F1\uFF09 \xB7 /lang zh-en\uFF08\u6C49\u8BD1\u82F1\uFF09 \xB7 /lang en-zh\uFF08\u82F1\u8BD1\u6C49\uFF09 \xB7 /lang zh<->ja\uFF08\u4E2D\u21C4\u65E5\uFF09");
+    return;
+  }
+  if (/^(?:auto|自动|自动互译|双向|双向互译|互译|中英|中英互译|英汉互译)$/i.test(raw)) {
+    applyAutoPair(prefs, "zh", "en");
+    success(ctx.io, `\u5DF2\u5207\u6362\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`);
+    return;
+  }
+  const biMatch = /^([^\s<⇄↔]+)\s*(?:<->|<=>|⇄|↔)\s*([^\s<⇄↔]+)$/.exec(raw);
+  if (biMatch && biMatch[1] && biMatch[2]) {
+    const first = findPairLanguage(biMatch[1]);
+    const second = findPairLanguage(biMatch[2]);
+    if (first && second && first.code !== second.code) {
+      applyAutoPair(prefs, first.code, second.code);
+      success(ctx.io, `\u5DF2\u5207\u6362\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`);
+      return;
+    }
+  }
+  const uniMatch = args.length === 2 ? [raw, args[0], args[1]] : /^([^\s\->→=>译翻转到]+)\s*(?:->|→|=>|-|译成|译为|译|翻成|翻|转成|转|到)\s*([^\s\->→=>译翻转到]+)$/.exec(raw);
+  if (uniMatch && uniMatch[1] && uniMatch[2]) {
+    const source = findPairLanguage(uniMatch[1]);
+    const target = findPairLanguage(uniMatch[2]);
+    if (source && target && source.code !== target.code) {
+      applySingleTarget(prefs, target.code, source.code);
+      success(ctx.io, `\u5DF2\u5207\u6362\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`);
+      return;
+    }
+  }
+  const single = findPairLanguage(raw);
+  if (single) {
+    applySingleTarget(prefs, single.code);
+    success(ctx.io, `\u5DF2\u5207\u6362\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`);
+    return;
+  }
+  warn(ctx.io, `\u65E0\u6CD5\u8BC6\u522B\u8BED\u8A00\u65B9\u5411\uFF1A${raw}\u3002\u793A\u4F8B\uFF1A/lang auto\u3001/lang zh-en\u3001/lang en-zh\u3001/lang \u6C49\u8BD1\u82F1`);
+}
 async function showStatus(ctx) {
   const { session, io } = ctx;
   const prefs = session.prefs;
@@ -1836,7 +2444,11 @@ async function showStatus(ctx) {
   heading(io, "fy \u72B6\u6001");
   info(io, `\u6A21\u578B\uFF1A${model ?? "\u672A\u9009\u62E9"}${record ? `\uFF08${STATUS_LABELS[record.status]}${record.latencyMs !== void 0 ? ` \xB7 ${record.latencyMs}ms` : ""}\uFF09` : `\uFF08${STATUS_LABELS.unverified}\uFF09`}`);
   if (record?.detail) dim(io, `  \u63A2\u6D4B\u8BE6\u60C5\uFF1A${record.detail}`);
-  info(io, `\u76EE\u6807\u8BED\u8A00\uFF1A${languageLabel(prefs.targetLanguage)}    \u6E90\u8BED\u8A00\uFF1A${languageLabel(prefs.sourceLanguage)}`);
+  info(io, `\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`);
+  info(
+    io,
+    `\u76EE\u6807\u8BED\u8A00\uFF1A${prefs.autoPair ? `\u81EA\u52A8\uFF08${languageLabel(prefs.autoPair[0])} / ${languageLabel(prefs.autoPair[1])}\uFF09` : languageLabel(prefs.targetLanguage)}    \u6E90\u8BED\u8A00\uFF1A${languageLabel(prefs.sourceLanguage)}`
+  );
   info(io, `\u6587\u4F53\uFF1A${describeStyle(prefs.style)}`);
   info(io, `\u4FDD\u7559\u89C4\u5219\uFF1A${prefs.preserve.length === 0 ? "\u65E0" : prefs.preserve.join("\uFF1B")}`);
   info(io, `\u4F1A\u8BDD\u4E0A\u4E0B\u6587\uFF1A${session.turns.length} \u8F6E\uFF08/clear \u53EF\u6E05\u7A7A\uFF09`);
@@ -1845,7 +2457,8 @@ async function showStatus(ctx) {
   dim(io, "\u4F1A\u8BDD\u72B6\u6001\uFF1A\u5168\u65B0\u7EAF\u4F1A\u8BDD\u6001\uFF08\u6BCF\u6B21\u542F\u52A8\u81EA\u52A8\u91CD\u7F6E\uFF0C\u4E0D\u8BFB\u5199\u672C\u5730\u914D\u7F6E\u4E0E\u7F13\u5B58\uFF09");
 }
 async function handleSlashCommand(line, ctx) {
-  const [command, ...rest] = line.trim().split(/\s+/);
+  const [rawCommand, ...rest] = line.trim().split(/\s+/);
+  const command = (rawCommand ?? "").toLowerCase();
   const arg = (rest[0] ?? "").toLowerCase();
   switch (command) {
     case "/exit":
@@ -1855,9 +2468,23 @@ async function handleSlashCommand(line, ctx) {
     case "/?":
       for (const helpLine of HELP_LINES) info(ctx.io, helpLine);
       return { exit: false };
+    case "/to":
+    case "/t":
+      handleToCommand(rest, ctx);
+      return { exit: false };
+    case "/lang":
+    case "/l":
+      handleLangCommand(rest, ctx);
+      return { exit: false };
+    case "/swap": {
+      const result = swapSessionDirection(ctx.session.prefs);
+      if (result.swapped) success(ctx.io, result.message);
+      else info(ctx.io, result.message);
+      return { exit: false };
+    }
     case "/clear":
       ctx.session.clear();
-      success(ctx.io, "\u5DF2\u6E05\u7A7A\u5F53\u524D\u4F1A\u8BDD\u4E0A\u4E0B\u6587\uFF08\u9ED8\u8BA4\u8BED\u8A00\u4E0E\u4FDD\u7559\u89C4\u5219\u4FDD\u6301\u4E0D\u53D8\uFF09");
+      success(ctx.io, "\u5DF2\u6E05\u7A7A\u5F53\u524D\u4F1A\u8BDD\u4E0A\u4E0B\u6587\uFF08\u5F53\u524D\u7FFB\u8BD1\u65B9\u5411\u4E0E\u4FDD\u7559\u89C4\u5219\u4FDD\u6301\u4E0D\u53D8\uFF09");
       return { exit: false };
     case "/preset": {
       const action = (rest[0] ?? "").toLowerCase();
@@ -1913,108 +2540,10 @@ async function handleSlashCommand(line, ctx) {
   }
 }
 
-// src/turn.ts
-function recordTurn(ctx, source, outcome, targetLanguage) {
-  const turn = { source, translation: outcome.text, targetLanguage, at: Date.now() };
-  ctx.session.record(turn);
-  emitTranslation(ctx.io, outcome.text);
-  for (const warning of outcome.warnings) warn(ctx.io, warning);
-}
-async function translateAndRecord(ctx, source, prefs, signal) {
-  const outcome = await ctx.service.translate(source, prefs, signal);
-  recordTurn(ctx, source, outcome, prefs.targetLanguage);
-}
-async function retranslateLast(ctx, signal) {
-  const last = ctx.session.last;
-  if (!last) return;
-  await translateAndRecord(ctx, last.source, ctx.session.prefs, signal);
-}
-async function handleNaturalLanguage(line, ctx, signal) {
-  const fileRefs = extractFileReferences(line);
-  if (fileRefs.length > 0) {
-    if (!ctx.translateFile) {
-      throw new Error("\u5F53\u524D\u4F1A\u8BDD\u672A\u542F\u7528\u6587\u4EF6\u7FFB\u8BD1");
-    }
-    await ctx.translateFile(fileRefs, stripFileReferences(line), signal);
-    return;
-  }
-  const intent = routeIntent(line);
-  const prefs = ctx.session.prefs;
-  switch (intent.kind) {
-    case "translate": {
-      if (!intent.text.trim()) {
-        info(ctx.io, "\u8BF7\u8F93\u5165\u8981\u7FFB\u8BD1\u7684\u6587\u672C\uFF0C\u6216\u8F93\u5165 /help \u67E5\u770B\u7528\u6CD5\u3002");
-        return;
-      }
-      const effective = {
-        ...prefs,
-        targetLanguage: intent.targetLanguage ?? prefs.targetLanguage,
-        sourceLanguage: intent.sourceLanguage ?? prefs.sourceLanguage
-      };
-      await translateAndRecord(ctx, intent.text, effective, signal);
-      return;
-    }
-    case "set_target": {
-      prefs.targetLanguage = intent.language.code;
-      if (intent.source) prefs.sourceLanguage = intent.source.code;
-      if (intent.persist) {
-        await ctx.savePrefs(prefs);
-        info(ctx.io, `\u5DF2\u5C06\u5F53\u524D\u4F1A\u8BDD\u9ED8\u8BA4\u76EE\u6807\u8BED\u8A00\u8BBE\u4E3A${intent.language.label}\uFF08\u5168\u65B0\u542F\u52A8\u6A21\u5F0F\uFF0C\u4EC5\u672C\u6B21\u4F1A\u8BDD\u751F\u6548\uFF09`);
-        return;
-      }
-      info(ctx.io, `\u672C\u6B21\u4F1A\u8BDD\u76EE\u6807\u8BED\u8A00\uFF1A${intent.language.label}`);
-      await retranslateLast(ctx, signal);
-      return;
-    }
-    case "set_source": {
-      prefs.sourceLanguage = intent.language ? intent.language.code : "auto";
-      info(ctx.io, `\u6E90\u8BED\u8A00\uFF1A${languageLabel(prefs.sourceLanguage)}`);
-      await retranslateLast(ctx, signal);
-      return;
-    }
-    case "set_style": {
-      prefs.style = mergeStyle(prefs.style, intent.patch);
-      info(ctx.io, `\u6587\u4F53\u5DF2\u8C03\u6574\u4E3A${intent.label}\uFF08${describeStyle(prefs.style)}\uFF09`);
-      await retranslateLast(ctx, signal);
-      return;
-    }
-    case "add_preserve": {
-      if (!prefs.preserve.includes(intent.rule)) {
-        prefs.preserve = [...prefs.preserve, intent.rule].slice(-12);
-      }
-      info(ctx.io, `\u5DF2\u6DFB\u52A0\u4FDD\u7559\u89C4\u5219\uFF1A${intent.rule}`);
-      dim(ctx.io, "\u8F93\u5165\u201C\u91CD\u65B0\u7FFB\u8BD1\u201D\u53EF\u8BA9\u89C4\u5219\u4F5C\u7528\u4E8E\u4E0A\u4E00\u6BB5\u539F\u6587\u3002");
-      return;
-    }
-    case "retranslate": {
-      const last = ctx.session.last;
-      if (!last) {
-        warn(ctx.io, "\u5F53\u524D\u4F1A\u8BDD\u8FD8\u6CA1\u6709\u53EF\u91CD\u65B0\u7FFB\u8BD1\u7684\u539F\u6587\u3002");
-        return;
-      }
-      const effective = intent.targetLanguage ? { ...prefs, targetLanguage: intent.targetLanguage } : prefs;
-      await translateAndRecord(ctx, last.source, effective, signal);
-      return;
-    }
-    case "revise": {
-      const last = ctx.session.last;
-      if (!last) {
-        warn(ctx.io, "\u5F53\u524D\u4F1A\u8BDD\u8FD8\u6CA1\u6709\u53EF\u4FEE\u6539\u7684\u8BD1\u6587\uFF0C\u8BF7\u5148\u8F93\u5165\u8981\u7FFB\u8BD1\u7684\u6587\u672C\u3002");
-        return;
-      }
-      const outcome = await ctx.service.revise(
-        { source: last.source, translation: last.translation },
-        intent.instruction,
-        prefs,
-        signal
-      );
-      recordTurn(ctx, last.source, outcome, prefs.targetLanguage);
-      return;
-    }
-  }
-}
-
 // src/repl.ts
+function formatPrompt(prefs) {
+  return `[${formatDirectionBadge(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}] > `;
+}
 async function runRepl(deps) {
   const io = deps.io;
   const input = deps.input ?? process.stdin;
@@ -2034,18 +2563,20 @@ async function runRepl(deps) {
   ]);
   const latencyText = probeRecord?.latencyMs !== void 0 ? `\uFF08${probeRecord.latencyMs}ms\uFF09` : "";
   const poolText = catalogInfo ? ` \xB7 \u53EF\u7528\u6A21\u578B ${catalogInfo.count} \u4E2A` : "";
-  heading(io, "fy \xB7 NVIDIA AI \u7FFB\u8BD1");
-  info(
-    io,
-    `\u6A21\u578B\uFF1A${currentModel ?? "\u672A\u9009\u62E9"}${latencyText}${poolText} \xB7 \u9ED8\u8BA4\u7FFB\u8BD1\u6210${languageLabel(deps.session.prefs.targetLanguage)}`
+  const directionText = formatDirectionDescription(
+    deps.session.prefs.sourceLanguage,
+    deps.session.prefs.targetLanguage,
+    deps.session.prefs.autoPair
   );
-  dim(io, "\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u8F93\u5165 /help \u67E5\u770B\u5E2E\u52A9\uFF0C/model \u5207\u6362\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C/exit \u9000\u51FA");
+  heading(io, "fy \xB7 NVIDIA AI \u7FFB\u8BD1");
+  info(io, `\u6A21\u578B\uFF1A${currentModel ?? "\u672A\u9009\u62E9"}${latencyText}${poolText} \xB7 \u5F53\u524D\u65B9\u5411\uFF1A${directionText}`);
+  dim(io, "\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u53EF\u76F4\u63A5\u8BF4\u300C\u6C49\u8BD1\u82F1 / \u82F1\u8BD1\u6C49 / \u4E2D\u82F1\u4E92\u8BD1 / \u53CD\u8FC7\u6765\u300D\u6216\u7528 /to /lang /swap \u5207\u6362\uFF0C/help \u67E5\u770B\u5E2E\u52A9");
   info(io, "");
   const rl = readline.createInterface({
     input,
     output: io.stderr,
     terminal: io.isTTY,
-    prompt: "> "
+    prompt: formatPrompt(deps.session.prefs)
   });
   let inFlight = null;
   let exiting = false;
@@ -2103,6 +2634,7 @@ async function runRepl(deps) {
       const line = buffer.join("\n");
       buffer = [];
       queue = queue.then(() => processLine(line)).then(() => {
+        rl.setPrompt(formatPrompt(deps.session.prefs));
         if (exiting) rl.close();
         else if (!settled) rl.prompt();
       });
@@ -2135,8 +2667,14 @@ async function runRepl(deps) {
     });
     if (io.isTTY) rl.on("SIGINT", onSigint);
     else process.on("SIGINT", onSigint);
-    if (deps.initialText) queue = queue.then(() => processLine(deps.initialText));
-    rl.prompt();
+    if (deps.initialText) {
+      queue = queue.then(() => processLine(deps.initialText)).then(() => {
+        rl.setPrompt(formatPrompt(deps.session.prefs));
+        if (!exiting && !settled) rl.prompt();
+      });
+    } else {
+      rl.prompt();
+    }
   });
 }
 
@@ -2376,13 +2914,36 @@ function applySettingsIntent(prefs, instruction) {
       return {
         prefs: {
           ...prefs,
+          autoPair: null,
           targetLanguage: intent.language.code,
-          sourceLanguage: intent.source ? intent.source.code : prefs.sourceLanguage
+          sourceLanguage: intent.source ? intent.source.code : prefs.sourceLanguage === intent.language.code ? "auto" : prefs.sourceLanguage
         },
-        message: intent.persist ? `\u672C\u6B21\u76EE\u6807\u8BED\u8A00\u5DF2\u8BBE\u4E3A${intent.language.label}\uFF08\u5168\u65B0\u542F\u52A8\u6A21\u5F0F\uFF0C\u4E0D\u6301\u4E45\u5316\u5230\u672C\u5730\u914D\u7F6E\uFF09` : `\u672C\u6B21\u76EE\u6807\u8BED\u8A00\uFF1A${intent.language.label}`,
+        message: intent.persist ? `\u672C\u6B21\u76EE\u6807\u8BED\u8A00\u5DF2\u8BBE\u4E3A${intent.language.label}\uFF08\u5168\u65B0\u542F\u52A8\u6A21\u5F0F\uFF0C\u4E0D\u6301\u4E45\u5316\u5230\u672C\u5730\u914D\u7F6E\uFF09` : intent.source ? `\u672C\u6B21\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(intent.source.code, intent.language.code, null)}` : `\u672C\u6B21\u76EE\u6807\u8BED\u8A00\uFF1A${intent.language.label}`,
         persist: false,
         needsContext: false
       };
+    case "set_auto_pair":
+      return {
+        prefs: {
+          ...prefs,
+          autoPair: [intent.pair[0].code, intent.pair[1].code],
+          sourceLanguage: "auto",
+          targetLanguage: intent.pair[0].code
+        },
+        message: `\u672C\u6B21\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription("auto", intent.pair[0].code, [intent.pair[0].code, intent.pair[1].code])}`,
+        persist: false,
+        needsContext: false
+      };
+    case "swap_languages": {
+      const nextTarget = prefs.sourceLanguage !== "auto" ? prefs.sourceLanguage : prefs.targetLanguage === "zh" ? "en" : "zh";
+      const nextSource = prefs.targetLanguage;
+      return {
+        prefs: { ...prefs, autoPair: null, sourceLanguage: nextSource, targetLanguage: nextTarget },
+        message: `\u672C\u6B21\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(nextSource, nextTarget, null)}`,
+        persist: false,
+        needsContext: false
+      };
+    }
     case "set_source":
       return {
         prefs: { ...prefs, sourceLanguage: intent.language ? intent.language.code : "auto" },
@@ -2502,11 +3063,12 @@ async function runPrintMode(io, deps, prefs, client, instruction, options) {
     });
   }
   assertModelSelected(effective.model);
+  const resolved = resolveEffectivePrefs(payload, effective);
   const service = new TranslationService(client);
-  let outcome = await service.translate(payload, effective);
-  if (options.review ?? effective.review ?? false) {
+  let outcome = await service.translate(payload, resolved);
+  if (options.review ?? resolved.review ?? false) {
     info(io, "\u6B63\u5728\u8FDB\u884C\u4E8C\u6B21\u5BA1\u6821\u2026");
-    outcome = await service.review(payload, outcome.text, effective);
+    outcome = await service.review(payload, outcome.text, resolved);
   }
   io.stdout.write(`${outcome.text}
 `);
@@ -2568,6 +3130,9 @@ async function main(deps) {
       onRetry: (event) => dim(io, `\u7B2C ${event.attempt} \u6B21\u91CD\u8BD5\uFF08${event.delayMs}ms \u540E\uFF09\uFF1A${event.reason}`)
     });
     if (printMode) return await runPrintMode(io, deps, prefs, client, instruction, options);
+    if (!options.to && !options.from) {
+      prefs.autoPair = ["zh", "en"];
+    }
     clearScreen(io);
     await clearPersistedState();
     const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
