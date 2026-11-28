@@ -142,3 +142,43 @@ describe('unknown commands', () => {
     expect(stdout.text()).toBe('');
   });
 });
+
+describe('/to, /lang and /swap', () => {
+  it('switches target language or auto-pair via /to', async () => {
+    const { ctx, session, stderr } = makeContext();
+    await handleSlashCommand('/to en', ctx);
+    expect(session.prefs.targetLanguage).toBe('en');
+    expect(session.prefs.autoPair).toBeNull();
+
+    await handleSlashCommand('/to auto', ctx);
+    expect(session.prefs.autoPair).toEqual(['zh', 'en']);
+    expect(stderr.text()).toContain('中英自动互译');
+  });
+
+  it('switches explicit pair, bidirectional pair, and shorthand via /lang', async () => {
+    const { ctx, session } = makeContext();
+    await handleSlashCommand('/lang zh-en', ctx);
+    expect(session.prefs.sourceLanguage).toBe('zh');
+    expect(session.prefs.targetLanguage).toBe('en');
+    expect(session.prefs.autoPair).toBeNull();
+
+    await handleSlashCommand('/lang 英译汉', ctx);
+    expect(session.prefs.sourceLanguage).toBe('en');
+    expect(session.prefs.targetLanguage).toBe('zh');
+
+    await handleSlashCommand('/lang zh<->ja', ctx);
+    expect(session.prefs.autoPair).toEqual(['zh', 'ja']);
+
+    await handleSlashCommand('/lang auto', ctx);
+    expect(session.prefs.autoPair).toEqual(['zh', 'en']);
+  });
+
+  it('swaps unidirectional source and target via /swap', async () => {
+    const { ctx, session, stderr } = makeContext();
+    await handleSlashCommand('/lang zh-en', ctx);
+    await handleSlashCommand('/swap', ctx);
+    expect(session.prefs.sourceLanguage).toBe('en');
+    expect(session.prefs.targetLanguage).toBe('zh');
+    expect(stderr.text()).toContain('英文 → 中文');
+  });
+});

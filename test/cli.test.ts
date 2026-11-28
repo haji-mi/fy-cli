@@ -504,7 +504,7 @@ describe('interactive fresh startup & model connectivity probing', () => {
     expect(first.err).toContain('目标语言：英文');
     expect(first.err).toContain('文体：正式');
 
-    // Second launch must start from completely fresh default state again (zh / neutral).
+    // Second launch must start from completely fresh default state again (中⇄英 / neutral).
     const second = await run([], {
       tty: true,
       interactiveOverride: true,
@@ -513,10 +513,39 @@ describe('interactive fresh startup & model connectivity probing', () => {
     });
 
     expect(second.code).toBe(0);
-    expect(second.err).toContain('目标语言：中文');
+    expect(second.err).toContain('中英自动互译（中⇄英）');
     expect(second.err).toContain('文体：中性');
     expect(second.err).toContain('会话上下文：0 轮');
     expect(existsSync(configPath())).toBe(false);
+  });
+
+  it('defaults to bidirectional zh<->en in interactive mode and honours natural direction switches', async () => {
+    const systemPrompts: string[] = [];
+    const fetchImpl: FetchLike = async (url, init) => {
+      if (url.endsWith('/models')) return modelsResponse(['fast/m']);
+      const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
+      const userText = body.messages[1]?.content ?? '';
+      if (userText.includes('The weather is nice today')) return chatResponse('今天天气很好。');
+      systemPrompts.push(body.messages[0]?.content ?? '');
+      return chatResponse(userText.includes('你好') ? 'Hello' : '你好');
+    };
+
+    const result = await run([], {
+      tty: true,
+      interactiveOverride: true,
+      stdinLines: ['Hello', '你好', '汉译英', '测试文本', '英译汉', '/swap', '/lang auto', '/exit'],
+      fetchImpl,
+    });
+
+    expect(result.code).toBe(0);
+    expect(systemPrompts).toHaveLength(3);
+    expect(systemPrompts[0]).toContain('中文');
+    expect(systemPrompts[1]).toContain('英文');
+    expect(systemPrompts[2]).toContain('英文');
+    expect(result.err).toContain('[中⇄英] >');
+    expect(result.err).toContain('[中→英] >');
+    expect(result.err).toContain('[英→中] >');
+    expect(result.out).not.toContain('Chinese to English');
   });
 
   it('honours an explicit reachable -m model and rejects an unreachable -m model', async () => {

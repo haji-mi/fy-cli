@@ -235,6 +235,61 @@ describe('REPL multi-turn behaviour', () => {
     h.input.write('/exit\n');
     await h.done;
   });
+
+  it('auto-translates Chinese to English and English to Chinese in auto-pair mode', async () => {
+    const { calls, fetchImpl } = bodies();
+    const h = harness(fetchImpl, { autoPair: ['zh', 'en'] });
+
+    h.input.write('Hello, how are you?\n');
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect((calls[0]?.messages as { content: string }[])[0]?.content).toContain('中文');
+
+    h.input.write('今天天气很好，我想喝一杯茶。\n');
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect((calls[1]?.messages as { content: string }[])[0]?.content).toContain('英文');
+
+    h.input.write('/exit\n');
+    await h.done;
+  });
+
+  it('switches cleanly between 汉译英 and 英译汉 without translating the command or mis-retranslating', async () => {
+    const { calls, fetchImpl } = bodies();
+    const h = harness(fetchImpl, { autoPair: ['zh', 'en'] });
+
+    // Say "汉译英" directly — must NOT send a translation request ("Chinese to English").
+    h.input.write('汉译英\n');
+    await vi.waitFor(() => expect(h.stderr.text()).toContain('中文 → 英文'));
+    expect(calls).toHaveLength(0);
+    expect(h.session.prefs.sourceLanguage).toBe('zh');
+    expect(h.session.prefs.targetLanguage).toBe('en');
+    expect(h.session.prefs.autoPair).toBeNull();
+
+    // Translate Chinese text under 汉译英.
+    h.input.write('你好世界\n');
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect((calls[0]?.messages as { content: string }[])[0]?.content).toContain('英文');
+
+    // Switch to 英译汉 to prepare for upcoming English input — must NOT retranslate previous Chinese text into Chinese!
+    h.input.write('切换成英译汉\n');
+    await vi.waitFor(() => expect(h.stderr.text()).toContain('英文 → 中文'));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(calls).toHaveLength(1);
+    expect(h.session.prefs.sourceLanguage).toBe('en');
+    expect(h.session.prefs.targetLanguage).toBe('zh');
+
+    // Now translate English input.
+    h.input.write('Good morning\n');
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect((calls[1]?.messages as { content: string }[])[0]?.content).toContain('中文');
+
+    // Switch back to bidirectional auto-pair.
+    h.input.write('中英互译\n');
+    await vi.waitFor(() => expect(h.session.prefs.autoPair).toEqual(['zh', 'en']));
+    expect(calls).toHaveLength(2);
+
+    h.input.write('/exit\n');
+    await h.done;
+  });
 });
 
 describe('REPL error handling', () => {

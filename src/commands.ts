@@ -1,7 +1,12 @@
 import { describeStyle, resolveStylePreset, STYLE_PRESETS, type Preferences } from './config.js';
-import { languageLabel } from './languages.js';
+import {
+  findPairLanguage,
+  formatDirectionDescription,
+  languageLabel,
+} from './languages.js';
 import { STATUS_LABELS, type ModelCatalog, type ProbeStore } from './models.js';
 import type { Session } from './session.js';
+import { swapSessionDirection } from './turn.js';
 import { dim, heading, info, success, warn, type IO } from './ui.js';
 
 export interface CommandContext {
@@ -21,31 +26,127 @@ export interface CommandResult {
 }
 
 const HELP_LINES = [
-  '直接输入文本即可翻译，也可以用自然语言下指令：',
-  '  Hello, how are you?        翻译成当前默认语言',
-  '  翻译成日语                  切换本次会话目标语言',
-  '  从日语翻译成中文             同时指定源语言和目标语言',
+  '默认开启「中⇄英」自动互译（输入中文自动译英文，输入英文自动译中文），也可以随时用自然语言切换：',
+  '  Hello, how are you?        自动英译汉；输入中文自动汉译英',
+  '  汉译英 / 英译汉 / 中译英     锁定单向翻译方向（支持 切换汉译英 / 我想英译汉 等口语）',
+  '  中英互译 / 自动互译          切回双向自动互译（也支持 中日互译 等语言对）',
+  '  反过来 / 对调 / 切换方向     一键反转当前源语言与目标语言',
+  '  翻译成日语 / 切到英文        切换本次会话目标语言',
+  '  汉译英：今天天气真好         单次按指定方向翻译冒号后的文本',
   '  再正式一点 / 更口语化一些     调整文体并重译上一段',
   '  直译一点 / 意译一点          调整直译程度',
   '  润色一下 / 换个说法          基于上一版译文修改',
   '  重新翻译 / 重新翻译成英文     重译上一段原文',
   '  保留代码和变量名不翻译        添加保留规则',
-  '  以后默认翻译成英文           更新当前会话默认目标语言（全新启动模式下仅本次生效）',
   '',
   '斜杠命令（不消耗翻译请求）：',
+  '  /to <语言>        快捷切换目标语言（如 /to en、/to zh、/to ja、/to auto）',
+  '  /lang [方向]      查看或切换方向（如 /lang auto、/lang zh-en、/lang en-zh、/lang zh<->ja）',
+  '  /swap             一键对调当前源语言与目标语言',
   '  /model            从本次可连通模型中搜索并切换',
   '  /model refresh    重新拉取并测试模型连通性（仅保留可连通模型）',
   '  /model test       重新测试当前模型连通性',
   '  /preset           列出文体预设',
   '  /preset <名称>    应用文体预设',
   '  /preset save <名称> 将当前文体保存为本次会话预设',
-  '  /status           查看模型、语言、文体与可连通模型状态',
+  '  /status           查看模型、方向、文体与可连通模型状态',
   '  /clear            清空当前会话上下文',
   '  /help             显示本帮助',
   '  /exit             退出（Ctrl+D 同样退出）',
   '',
   '隐私与状态：每次终端启动均为全新状态，不读写本地配置与模型缓存；原文会发送到翻译服务，个人 API Key 仅从环境变量读取。',
 ];
+
+function applyAutoPair(prefs: Preferences, firstCode: string, secondCode: string): void {
+  prefs.autoPair = [firstCode, secondCode];
+  prefs.sourceLanguage = 'auto';
+  prefs.targetLanguage = firstCode;
+}
+
+function applySingleTarget(prefs: Preferences, targetCode: string, sourceCode?: string): void {
+  prefs.autoPair = null;
+  prefs.targetLanguage = targetCode;
+  if (sourceCode) {
+    prefs.sourceLanguage = sourceCode;
+  } else if (prefs.sourceLanguage === targetCode) {
+    prefs.sourceLanguage = 'auto';
+  }
+}
+
+function handleToCommand(args: string[], ctx: CommandContext): void {
+  const prefs = ctx.session.prefs;
+  const raw = args.join(' ').trim();
+  if (!raw) {
+    info(ctx.io, `当前翻译方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`);
+    dim(ctx.io, '用法：/to en（英文） · /to zh（中文） · /to ja（日语） · /to auto（中英自动互译）');
+    return;
+  }
+  if (/^(?:auto|自动|互译|中英|中英互译)$/i.test(raw)) {
+    applyAutoPair(prefs, 'zh', 'en');
+    success(ctx.io, `已切换翻译方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`);
+    return;
+  }
+  const lang = findPairLanguage(raw);
+  if (!lang) {
+    warn(ctx.io, `无法识别目标语言：${raw}。示例：/to en、/to zh、/to 日语、/to auto`);
+    return;
+  }
+  applySingleTarget(prefs, lang.code);
+  success(ctx.io, `已切换翻译方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`);
+}
+
+function handleLangCommand(args: string[], ctx: CommandContext): void {
+  const prefs = ctx.session.prefs;
+  const raw = args.join(' ').trim();
+  if (!raw) {
+    info(ctx.io, `当前翻译方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`);
+    dim(ctx.io, '示例：/lang auto（中⇄英） · /lang zh-en（汉译英） · /lang en-zh（英译汉） · /lang zh<->ja（中⇄日）');
+    return;
+  }
+
+  if (/^(?:auto|自动|自动互译|双向|双向互译|互译|中英|中英互译|英汉互译)$/i.test(raw)) {
+    applyAutoPair(prefs, 'zh', 'en');
+    success(ctx.io, `已切换翻译方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`);
+    return;
+  }
+
+  // Bidirectional pair: zh<->ja / 中⇄日 / 中日互译
+  const biMatch = /^([^\s<⇄↔]+)\s*(?:<->|<=>|⇄|↔)\s*([^\s<⇄↔]+)$/.exec(raw);
+  if (biMatch && biMatch[1] && biMatch[2]) {
+    const first = findPairLanguage(biMatch[1]);
+    const second = findPairLanguage(biMatch[2]);
+    if (first && second && first.code !== second.code) {
+      applyAutoPair(prefs, first.code, second.code);
+      success(ctx.io, `已切换翻译方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`);
+      return;
+    }
+  }
+
+  // Unidirectional pair: zh-en / zh->en / 汉译英 / 中文 英文
+  const uniMatch =
+    args.length === 2
+      ? [raw, args[0], args[1]]
+      : /^([^\s\->→=>译翻转到]+)\s*(?:->|→|=>|-|译成|译为|译|翻成|翻|转成|转|到)\s*([^\s\->→=>译翻转到]+)$/.exec(raw);
+  if (uniMatch && uniMatch[1] && uniMatch[2]) {
+    const source = findPairLanguage(uniMatch[1]);
+    const target = findPairLanguage(uniMatch[2]);
+    if (source && target && source.code !== target.code) {
+      applySingleTarget(prefs, target.code, source.code);
+      success(ctx.io, `已切换翻译方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`);
+      return;
+    }
+  }
+
+  // Single language shorthand fallback: /lang en
+  const single = findPairLanguage(raw);
+  if (single) {
+    applySingleTarget(prefs, single.code);
+    success(ctx.io, `已切换翻译方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`);
+    return;
+  }
+
+  warn(ctx.io, `无法识别语言方向：${raw}。示例：/lang auto、/lang zh-en、/lang en-zh、/lang 汉译英`);
+}
 
 async function showStatus(ctx: CommandContext): Promise<void> {
   const { session, io } = ctx;
@@ -57,7 +158,11 @@ async function showStatus(ctx: CommandContext): Promise<void> {
   heading(io, 'fy 状态');
   info(io, `模型：${model ?? '未选择'}${record ? `（${STATUS_LABELS[record.status]}${record.latencyMs !== undefined ? ` · ${record.latencyMs}ms` : ''}）` : `（${STATUS_LABELS.unverified}）`}`);
   if (record?.detail) dim(io, `  探测详情：${record.detail}`);
-  info(io, `目标语言：${languageLabel(prefs.targetLanguage)}    源语言：${languageLabel(prefs.sourceLanguage)}`);
+  info(io, `翻译方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`);
+  info(
+    io,
+    `目标语言：${prefs.autoPair ? `自动（${languageLabel(prefs.autoPair[0])} / ${languageLabel(prefs.autoPair[1])}）` : languageLabel(prefs.targetLanguage)}    源语言：${languageLabel(prefs.sourceLanguage)}`,
+  );
   info(io, `文体：${describeStyle(prefs.style)}`);
   info(io, `保留规则：${prefs.preserve.length === 0 ? '无' : prefs.preserve.join('；')}`);
   info(io, `会话上下文：${session.turns.length} 轮（/clear 可清空）`);
@@ -67,7 +172,8 @@ async function showStatus(ctx: CommandContext): Promise<void> {
 }
 
 export async function handleSlashCommand(line: string, ctx: CommandContext): Promise<CommandResult> {
-  const [command, ...rest] = line.trim().split(/\s+/);
+  const [rawCommand, ...rest] = line.trim().split(/\s+/);
+  const command = (rawCommand ?? '').toLowerCase();
   const arg = (rest[0] ?? '').toLowerCase();
 
   switch (command) {
@@ -80,9 +186,26 @@ export async function handleSlashCommand(line: string, ctx: CommandContext): Pro
       for (const helpLine of HELP_LINES) info(ctx.io, helpLine);
       return { exit: false };
 
+    case '/to':
+    case '/t':
+      handleToCommand(rest, ctx);
+      return { exit: false };
+
+    case '/lang':
+    case '/l':
+      handleLangCommand(rest, ctx);
+      return { exit: false };
+
+    case '/swap': {
+      const result = swapSessionDirection(ctx.session.prefs);
+      if (result.swapped) success(ctx.io, result.message);
+      else info(ctx.io, result.message);
+      return { exit: false };
+    }
+
     case '/clear':
       ctx.session.clear();
-      success(ctx.io, '已清空当前会话上下文（默认语言与保留规则保持不变）');
+      success(ctx.io, '已清空当前会话上下文（当前翻译方向与保留规则保持不变）');
       return { exit: false };
 
     case '/preset': {

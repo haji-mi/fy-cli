@@ -2,7 +2,7 @@ import readline from 'node:readline';
 import type { Readable } from 'node:stream';
 import type { Preferences } from './config.js';
 import { handleSlashCommand, type CommandContext } from './commands.js';
-import { languageLabel } from './languages.js';
+import { formatDirectionBadge, formatDirectionDescription } from './languages.js';
 import { reportError } from './report.js';
 import type { Session } from './session.js';
 import { handleNaturalLanguage, type TurnContext } from './turn.js';
@@ -20,6 +20,10 @@ export interface ReplDeps {
   translateFile?: TurnContext['translateFile'];
   pasteWindowMs?: number;
   secrets?: readonly string[];
+}
+
+function formatPrompt(prefs: Preferences): string {
+  return `[${formatDirectionBadge(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}] > `;
 }
 
 export async function runRepl(deps: ReplDeps): Promise<number> {
@@ -42,20 +46,22 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
   ]);
   const latencyText = probeRecord?.latencyMs !== undefined ? `（${probeRecord.latencyMs}ms）` : '';
   const poolText = catalogInfo ? ` · 可用模型 ${catalogInfo.count} 个` : '';
+  const directionText = formatDirectionDescription(
+    deps.session.prefs.sourceLanguage,
+    deps.session.prefs.targetLanguage,
+    deps.session.prefs.autoPair,
+  );
 
   heading(io, 'fy · NVIDIA AI 翻译');
-  info(
-    io,
-    `模型：${currentModel ?? '未选择'}${latencyText}${poolText} · 默认翻译成${languageLabel(deps.session.prefs.targetLanguage)}`,
-  );
-  dim(io, '全新会话状态 · 输入 /help 查看帮助，/model 切换可连通模型，/exit 退出');
+  info(io, `模型：${currentModel ?? '未选择'}${latencyText}${poolText} · 当前方向：${directionText}`);
+  dim(io, '全新会话状态 · 可直接说「汉译英 / 英译汉 / 中英互译 / 反过来」或用 /to /lang /swap 切换，/help 查看帮助');
   info(io, '');
 
   const rl = readline.createInterface({
     input,
     output: io.stderr,
     terminal: io.isTTY,
-    prompt: '> ',
+    prompt: formatPrompt(deps.session.prefs),
   });
 
   let inFlight: AbortController | null = null;
@@ -120,6 +126,7 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
       queue = queue
         .then(() => processLine(line))
         .then(() => {
+          rl.setPrompt(formatPrompt(deps.session.prefs));
           if (exiting) rl.close();
           else if (!settled) rl.prompt();
         });
@@ -157,7 +164,15 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
     if (io.isTTY) rl.on('SIGINT', onSigint);
     else process.on('SIGINT', onSigint);
 
-    if (deps.initialText) queue = queue.then(() => processLine(deps.initialText as string));
-    rl.prompt();
+    if (deps.initialText) {
+      queue = queue
+        .then(() => processLine(deps.initialText as string))
+        .then(() => {
+          rl.setPrompt(formatPrompt(deps.session.prefs));
+          if (!exiting && !settled) rl.prompt();
+        });
+    } else {
+      rl.prompt();
+    }
   });
 }

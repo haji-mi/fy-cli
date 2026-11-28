@@ -12,7 +12,7 @@ import { translateFile } from './filePipeline.js';
 import { extractFileReferences, stripFileReferences, type FileReference } from './fileRef.js';
 import { loadGlossary, mergeGlossary } from './glossary.js';
 import { mergeStyle, routeIntent } from './intent.js';
-import { findLanguage, languageLabel } from './languages.js';
+import { findLanguage, formatDirectionDescription, languageLabel } from './languages.js';
 import {
   DEFAULT_PROBE_CONCURRENCY,
   DEFAULT_PROBE_TIMEOUT_MS,
@@ -28,6 +28,7 @@ import { runRepl } from './repl.js';
 import { probeAndFilterModels, retestCurrentModel, selectModel, type SelectorDeps } from './selector.js';
 import { Session } from './session.js';
 import { TranslationService } from './translate.js';
+import { resolveEffectivePrefs } from './turn.js';
 import { VERSION } from './version.js';
 import { clearScreen, createIO, dim, info, warn, type IO } from './ui.js';
 import type { CommandContext } from './commands.js';
@@ -163,15 +164,44 @@ function applySettingsIntent(
       return {
         prefs: {
           ...prefs,
+          autoPair: null,
           targetLanguage: intent.language.code,
-          sourceLanguage: intent.source ? intent.source.code : prefs.sourceLanguage,
+          sourceLanguage: intent.source
+            ? intent.source.code
+            : prefs.sourceLanguage === intent.language.code
+              ? 'auto'
+              : prefs.sourceLanguage,
         },
         message: intent.persist
           ? `本次目标语言已设为${intent.language.label}（全新启动模式，不持久化到本地配置）`
-          : `本次目标语言：${intent.language.label}`,
+          : intent.source
+            ? `本次翻译方向：${formatDirectionDescription(intent.source.code, intent.language.code, null)}`
+            : `本次目标语言：${intent.language.label}`,
         persist: false,
         needsContext: false,
       };
+    case 'set_auto_pair':
+      return {
+        prefs: {
+          ...prefs,
+          autoPair: [intent.pair[0].code, intent.pair[1].code],
+          sourceLanguage: 'auto',
+          targetLanguage: intent.pair[0].code,
+        },
+        message: `本次翻译方向：${formatDirectionDescription('auto', intent.pair[0].code, [intent.pair[0].code, intent.pair[1].code])}`,
+        persist: false,
+        needsContext: false,
+      };
+    case 'swap_languages': {
+      const nextTarget = prefs.sourceLanguage !== 'auto' ? prefs.sourceLanguage : prefs.targetLanguage === 'zh' ? 'en' : 'zh';
+      const nextSource = prefs.targetLanguage;
+      return {
+        prefs: { ...prefs, autoPair: null, sourceLanguage: nextSource, targetLanguage: nextTarget },
+        message: `本次翻译方向：${formatDirectionDescription(nextSource, nextTarget, null)}`,
+        persist: false,
+        needsContext: false,
+      };
+    }
     case 'set_source':
       return {
         prefs: { ...prefs, sourceLanguage: intent.language ? intent.language.code : 'auto' },
@@ -314,11 +344,12 @@ async function runPrintMode(
   }
 
   assertModelSelected(effective.model);
+  const resolved = resolveEffectivePrefs(payload, effective);
   const service = new TranslationService(client);
-  let outcome = await service.translate(payload, effective);
-  if (options.review ?? effective.review ?? false) {
+  let outcome = await service.translate(payload, resolved);
+  if (options.review ?? resolved.review ?? false) {
     info(io, '正在进行二次审校…');
-    outcome = await service.review(payload, outcome.text, effective);
+    outcome = await service.review(payload, outcome.text, resolved);
   }
   io.stdout.write(`${outcome.text}\n`);
   for (const warning of outcome.warnings) dim(io, warning);
@@ -389,6 +420,11 @@ export async function main(deps: CliDeps): Promise<number> {
         });
 
     if (printMode) return await runPrintMode(io, deps, prefs, client, instruction, options);
+
+    // 交互拉起默认进入「中⇄英」自动互译，若命令行显式指定了 -t 或 -f 则尊重显式方向。
+    if (!options.to && !options.from) {
+      prefs.autoPair = ['zh', 'en'];
+    }
 
     // 交互拉起：清屏、清理遗留磁盘状态，确保每次都是纯内存全新会话。
     clearScreen(io);
