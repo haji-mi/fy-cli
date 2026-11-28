@@ -1,7 +1,7 @@
 {
   "name": "@haji-mi/fy-ai-cli",
-  "version": "0.5.0",
-  "description": "会话式 AI 翻译命令行工具，支持自定义任意 OpenAI 兼容模型供应商",
+  "version": "0.6.0",
+  "description": "会话式 AI 翻译命令行工具，默认推荐 NVIDIA Build / NIM，支持自定义任意 OpenAI 兼容供应商",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org"

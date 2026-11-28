@@ -461,7 +461,7 @@ export async function main(deps: CliDeps): Promise<number> {
     if (printMode) {
       if (!activeProvider) {
         throw new FyError('config', '未配置 API Key 或模型供应商', {
-          hint: '请设置环境变量（如 NVIDIA_API_KEY / DEEPSEEK_API_KEY / OPENAI_API_KEY，或自定义 FY_BASE_URL + FY_API_KEY），或直接运行 fy 进入交互式配置。',
+          hint: '默认推荐先到 https://build.nvidia.com 免费获取密钥并设置环境变量 NVIDIA_API_KEY；也可用 FY_BASE_URL + FY_API_KEY 配置自定义供应商，或直接运行 fy 进入交互引导。',
         });
       }
       const { client } = createClientsForProvider(activeProvider, io, deps, timeoutMs, probeTimeoutMs);

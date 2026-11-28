@@ -2217,12 +2217,12 @@ import { input, password, select } from "@inquirer/prompts";
 var PROVIDER_PRESETS = [
   {
     id: "nvidia",
-    name: "NVIDIA Build / NIM",
+    name: "NVIDIA Build / NIM\uFF08\u9ED8\u8BA4\u63A8\u8350\uFF09",
     baseUrl: "https://integrate.api.nvidia.com/v1",
     envKey: "NVIDIA_API_KEY",
     requiresKey: true,
     docsUrl: "https://build.nvidia.com",
-    description: "\u514D\u8D39\u6CE8\u518C\u9886 API Key\uFF0C\u63D0\u4F9B\u591A\u6B3E\u5F00\u6E90\u5927\u6A21\u578B"
+    description: "\u9ED8\u8BA4\u63A8\u8350\uFF1A\u514D\u8D39\u6CE8\u518C\u9886\u53D6\u4E2A\u4EBA NVIDIA_API_KEY\uFF0C\u63D0\u4F9B\u591A\u6B3E\u5F00\u6E90\u5927\u6A21\u578B"
   },
   {
     id: "deepseek",
@@ -2418,12 +2418,14 @@ function formatEnvSetupHints(provider) {
   return lines;
 }
 async function promptProviderConfig(io, options = {}) {
-  heading(io, options.headingText ?? "fy \xB7 \u9009\u62E9\u6216\u81EA\u5B9A\u4E49\u6A21\u578B\u4F9B\u5E94\u5546");
-  dim(io, "\u672C\u5DE5\u5177\u4F7F\u7528\u4F60\u81EA\u5DF1\u7684 API Key\uFF0C\u914D\u7F6E\u4EC5\u5728\u672C\u6B21\u4F1A\u8BDD\u5185\u5B58\u4E2D\u751F\u6548\uFF0C\u4E0D\u4F1A\u5199\u5165\u672C\u5730\u78C1\u76D8\u3002");
+  heading(io, options.headingText ?? "fy \xB7 \u914D\u7F6E\u6A21\u578B\u4F9B\u5E94\u5546\uFF08\u9ED8\u8BA4\u63A8\u8350 NVIDIA Build\uFF09");
+  dim(io, "\u9ED8\u8BA4\u63A8\u8350\u4F7F\u7528 NVIDIA Build / NIM\uFF08\u514D\u8D39\u9886\u53D6\u4E2A\u4EBA Key\uFF1Ahttps://build.nvidia.com\uFF09\uFF0C\u4E5F\u652F\u6301\u5207\u6362\u6216\u81EA\u5B9A\u4E49\u5176\u4ED6 OpenAI \u517C\u5BB9\u4F9B\u5E94\u5546\u3002");
+  dim(io, "\u4F60\u7684 API Key \u4EC5\u5728\u672C\u6B21\u4F1A\u8BDD\u5185\u5B58\u4E2D\u751F\u6548\uFF0C\u4E0D\u4F1A\u5199\u5165\u672C\u5730\u78C1\u76D8\u3002");
   let presetId;
   try {
     presetId = await select({
-      message: "\u8BF7\u9009\u62E9\u6A21\u578B\u4F9B\u5E94\u5546\uFF08\u652F\u6301\u81EA\u5B9A\u4E49\u4EFB\u610F OpenAI \u517C\u5BB9\u63A5\u53E3\uFF09",
+      message: "\u8BF7\u9009\u62E9\u6A21\u578B\u4F9B\u5E94\u5546\uFF08\u76F4\u63A5\u56DE\u8F66\u9ED8\u8BA4\u4F7F\u7528 NVIDIA Build / NIM\uFF09",
+      default: "nvidia",
       pageSize: 10,
       choices: PROVIDER_PRESETS.map((preset2) => ({
         name: preset2.name,
@@ -3330,7 +3332,7 @@ var Session = class {
 };
 
 // src/version.ts
-var VERSION = "0.5.0";
+var VERSION = "0.6.0";
 
 // src/cli.ts
 async function readAll(stream) {
@@ -3637,7 +3639,7 @@ async function main(deps) {
     if (printMode) {
       if (!activeProvider) {
         throw new FyError("config", "\u672A\u914D\u7F6E API Key \u6216\u6A21\u578B\u4F9B\u5E94\u5546", {
-          hint: "\u8BF7\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF\uFF08\u5982 NVIDIA_API_KEY / DEEPSEEK_API_KEY / OPENAI_API_KEY\uFF0C\u6216\u81EA\u5B9A\u4E49 FY_BASE_URL + FY_API_KEY\uFF09\uFF0C\u6216\u76F4\u63A5\u8FD0\u884C fy \u8FDB\u5165\u4EA4\u4E92\u5F0F\u914D\u7F6E\u3002"
+          hint: "\u9ED8\u8BA4\u63A8\u8350\u5148\u5230 https://build.nvidia.com \u514D\u8D39\u83B7\u53D6\u5BC6\u94A5\u5E76\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF NVIDIA_API_KEY\uFF1B\u4E5F\u53EF\u7528 FY_BASE_URL + FY_API_KEY \u914D\u7F6E\u81EA\u5B9A\u4E49\u4F9B\u5E94\u5546\uFF0C\u6216\u76F4\u63A5\u8FD0\u884C fy \u8FDB\u5165\u4EA4\u4E92\u5F15\u5BFC\u3002"
         });
       }
       const { client } = createClientsForProvider(activeProvider, io, deps, timeoutMs, probeTimeoutMs);

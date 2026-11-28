@@ -15,12 +15,12 @@ export interface ProviderPreset {
 export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   {
     id: 'nvidia',
-    name: 'NVIDIA Build / NIM',
+    name: 'NVIDIA Build / NIM（默认推荐）',
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     envKey: 'NVIDIA_API_KEY',
     requiresKey: true,
     docsUrl: 'https://build.nvidia.com',
-    description: '免费注册领 API Key，提供多款开源大模型',
+    description: '默认推荐：免费注册领取个人 NVIDIA_API_KEY，提供多款开源大模型',
   },
   {
     id: 'deepseek',
@@ -255,13 +255,15 @@ export async function promptProviderConfig(
   io: IO,
   options: { headingText?: string } = {},
 ): Promise<ResolvedProvider | null> {
-  heading(io, options.headingText ?? 'fy · 选择或自定义模型供应商');
-  dim(io, '本工具使用你自己的 API Key，配置仅在本次会话内存中生效，不会写入本地磁盘。');
+  heading(io, options.headingText ?? 'fy · 配置模型供应商（默认推荐 NVIDIA Build）');
+  dim(io, '默认推荐使用 NVIDIA Build / NIM（免费领取个人 Key：https://build.nvidia.com），也支持切换或自定义其他 OpenAI 兼容供应商。');
+  dim(io, '你的 API Key 仅在本次会话内存中生效，不会写入本地磁盘。');
 
   let presetId: string;
   try {
     presetId = await select<string>({
-      message: '请选择模型供应商（支持自定义任意 OpenAI 兼容接口）',
+      message: '请选择模型供应商（直接回车默认使用 NVIDIA Build / NIM）',
+      default: 'nvidia',
       pageSize: 10,
       choices: PROVIDER_PRESETS.map((preset) => ({
         name: preset.name,

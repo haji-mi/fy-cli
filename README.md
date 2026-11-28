@@ -2,7 +2,7 @@
 
 会话式 AI 翻译命令行工具（终端里的轻量翻译工作台）：打开终端输入 `fy`，自动检测模型连通性并选用最快模型，进入默认「中⇄英」自动互译会话。**不带 `/` 的输入一律直接翻译，加 `/` 给程序下指令**，原文与译文、不同轮次之间清晰分区。
 
-> **重要说明（自带 API Key）**：本项目**不内置**任何作者的私人 API Key，也不经过第三方中转代理。所有翻译请求均直接从你的电脑发往你选择的模型供应商（支持 NVIDIA Build、DeepSeek、OpenAI、硅基流动、OpenRouter、本地 Ollama 以及任意 OpenAI 兼容的自定义供应商）。
+> **重要说明（默认引导使用你自己的 NVIDIA API Key）**：本项目**不内置**任何作者的私人 API Key，也不经过第三方中转代理。默认引导你免费申请并使用自己的 **NVIDIA Build / NIM API**，同时也支持一键切换或自定义任意 OpenAI 兼容供应商（DeepSeek、OpenAI、硅基流动、OpenRouter、本地 Ollama 等）。
 
 ---
 
@@ -98,45 +98,29 @@ fy --version
 
 ---
 
-## 三、配置你的 API / 自定义供应商
+## 三、配置 API（默认推荐 NVIDIA Build，支持自定义供应商）
 
-### 方式 1：最简单（无需先配环境变量，直接启动引导）
+### 3.1 默认推荐：3 步免费领取个人 NVIDIA API Key
 
-直接运行：
+1. 打开 NVIDIA Build 官网：<https://build.nvidia.com> 并免费注册 / 登录账号；
+2. 任选一个对话模型页面，点击右上角 **Get API Key** 生成密钥（以 `nvapi-` 开头）；
+3. 按下方任一方式填入密钥即可使用：
+
+#### 方式 1：直接启动 `fy` 按提示粘贴（最简单，小白推荐）
 
 ```bash
 fy
 ```
 
-程序检测到未配置环境变量时，会自动弹出交互引导：
-1. 上下键选择供应商（内置 6 个常用供应商 + **自定义 OpenAI 兼容供应商**）；
-2. 如选自定义或 Ollama，输入/确认接口基地址（Base URL，需包含 `/v1`）；
-3. 输入你的 API Key（输入内容自动隐藏，不写磁盘，仅本次会话生效）；
-4. 引导结束后会自动给出可直接复制的环境变量命令，方便你下次免手动输入。
+未配置环境变量时，程序会自动引导你：**直接回车选择默认的 NVIDIA Build / NIM**，粘贴你的 `nvapi-...` 密钥（输入自动隐藏，不写磁盘）即可开始翻译，并在屏幕上附上“永久配置环境变量”的一键复制命令。
 
-### 方式 2：推荐（配一次环境变量，以后每次敲 `fy` 直接用）
-
-#### 支持的内置供应商与自定义供应商
-
-| 供应商 ID (`--provider`) | 名称 | 默认 Base URL | 对应环境变量 | 说明 |
-| --- | --- | --- | --- | --- |
-| `nvidia` | NVIDIA Build / NIM | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` | 免费注册领 Key：<https://build.nvidia.com> |
-| `deepseek` | DeepSeek | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` | 中英互译质量优秀：<https://platform.deepseek.com> |
-| `openai` | OpenAI | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 官方接口：<https://platform.openai.com/api-keys> |
-| `siliconflow` | 硅基流动 SiliconFlow | `https://api.siliconflow.cn/v1` | `SILICONFLOW_API_KEY` | 国内直连稳定：<https://cloud.siliconflow.cn> |
-| `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | 聚合全球主流模型：<https://openrouter.ai/keys> |
-| `ollama` | Ollama（本地模型） | `http://127.0.0.1:11434/v1` | 免 Key | 本地离线运行：<https://ollama.com> |
-| `custom` | **自定义供应商** | 任意 OpenAI 兼容地址 | `FY_BASE_URL` + `FY_API_KEY` | 接入任意第三方中转 / 自建 vLLM / LM Studio / OneAPI |
-
-#### A. 配置内置供应商（以免费的 NVIDIA Build 或 DeepSeek 为例）
+#### 方式 2：配置为系统环境变量（配一次，以后每次敲 `fy` 直接进）
 
 **Windows PowerShell：**
 
 ```powershell
 # 仅当前终端窗口有效
 $env:NVIDIA_API_KEY = "nvapi-你的密钥"
-# 或者用 DeepSeek：
-# $env:DEEPSEEK_API_KEY = "sk-你的密钥"
 
 # 永久生效（执行后需关闭并重新打开终端）
 setx NVIDIA_API_KEY "nvapi-你的密钥"
@@ -153,9 +137,23 @@ echo 'export NVIDIA_API_KEY="nvapi-你的密钥"' >> ~/.zshrc
 source ~/.zshrc
 ```
 
-#### B. 配置自定义 OpenAI 兼容供应商
+### 3.2 可选：使用其他内置供应商或自定义供应商
 
-只要你的服务支持标准 OpenAI `/v1/models` 与 `/v1/chat/completions` 接口（如 OneAPI、NewAPI、自建 vLLM、LM Studio、企业内网网关等），都可以通过以下任一方式接入：
+除默认推荐的 **NVIDIA Build / NIM** 外，你也可以随时切换以下内置供应商或接入任意 OpenAI 兼容自定义接口：
+
+| 供应商 ID (`--provider`) | 名称 | 默认 Base URL | 对应环境变量 | 说明 |
+| --- | --- | --- | --- | --- |
+| `nvidia` | **NVIDIA Build / NIM（默认推荐）** | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` | 免费注册领 Key：<https://build.nvidia.com> |
+| `deepseek` | DeepSeek | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` | 中英互译质量优秀：<https://platform.deepseek.com> |
+| `openai` | OpenAI | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 官方接口：<https://platform.openai.com/api-keys> |
+| `siliconflow` | 硅基流动 SiliconFlow | `https://api.siliconflow.cn/v1` | `SILICONFLOW_API_KEY` | 国内直连稳定：<https://cloud.siliconflow.cn> |
+| `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | 聚合全球主流模型：<https://openrouter.ai/keys> |
+| `ollama` | Ollama（本地模型） | `http://127.0.0.1:11434/v1` | 免 Key | 本地离线运行：<https://ollama.com> |
+| `custom` | **自定义供应商** | 任意 OpenAI 兼容地址 | `FY_BASE_URL` + `FY_API_KEY` | 接入任意第三方中转 / 自建 vLLM / LM Studio / OneAPI |
+
+#### 自定义 OpenAI 兼容供应商配置方式
+
+只要你的服务支持标准 OpenAI `/v1/models` 与 `/v1/chat/completions` 接口，都可以通过以下任一方式接入：
 
 - **通过环境变量（推荐）**：
   ```powershell
