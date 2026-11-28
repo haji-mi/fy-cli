@@ -1049,7 +1049,7 @@ var INLINE_TRANSLATE_EN = new RegExp(
   "i"
 );
 var INLINE_PAIR_TRANSLATE = new RegExp(
-  `^(?:\u8BF7|\u5E2E\u6211|\u9EBB\u70E6)?(?:\u4ECE|\u628A|\u5C06)?\\s*(${PAIR_LANG})\\s*(?:\u7FFB\u8BD1\u6210|\u7FFB\u8BD1\u4E3A|\u8BD1\u6210|\u8BD1\u4E3A|\u8BD1|\u7FFB\u6210|\u7FFB\u4E3A|\u7FFB|\u8F6C\u6210|\u8F6C\u4E3A|\u8F6C|\u5230|->|\u2192|=>)\\s*(${PAIR_LANG})\\s*[:\uFF1A,\uFF0C]\\s*([\\s\\S]+)$`,
+  `^(?:\u8BF7|\u5E2E\u6211|\u9EBB\u70E6)?(?:\u4ECE|\u628A|\u5C06)?\\s*(${PAIR_LANG})\\s*(?:\u7FFB\u8BD1\u6210|\u7FFB\u8BD1\u4E3A|\u8BD1\u6210|\u8BD1\u4E3A|\u8BD1|\u7FFB\u6210|\u7FFB\u4E3A|\u7FFB|\u8F6C\u6210|\u8F6C\u4E3A|\u8F6C|\u5230|->|\u2192|=>|-)\\s*(${PAIR_LANG})\\s*[:\uFF1A,\uFF0C]\\s*([\\s\\S]+)$`,
   "i"
 );
 var INLINE_PAIR_TRANSLATE_EN = new RegExp(
@@ -1065,12 +1065,12 @@ var AUTO_PAIR_ARROW = new RegExp(
   "i"
 );
 var AUTO_PAIR_GENERIC = new RegExp(
-  `^(?:${SWITCH_PREFIX}\\s*(?:(?:\u81EA\u52A8|\u667A\u80FD|\u53CC\u5411)(?:\u4E92\u8BD1|\u7FFB\u8BD1|\u5BF9\u8BD1|\u5207\u6362|\u6A21\u5F0F)|\u4E92\u8BD1(?:\u6A21\u5F0F)?|\u4E2D\u82F1\u6587\u4E92\u8BD1)|(?:\u8BF7|\u5E2E\u6211|\u9EBB\u70E6|\u73B0\u5728)?(?:\u5207\u6362\u6210|\u5207\u6362\u4E3A|\u5207\u6362\u5230|\u5207\u56DE|\u5207\u5230|\u6062\u590D|\u5F00\u542F|\u7528)\\s*\u81EA\u52A8)\\s*${SWITCH_SUFFIX}$`,
+  `^${SWITCH_PREFIX}\\s*(?:(?:\u81EA\u52A8|\u667A\u80FD|\u53CC\u5411)(?:\u4E92\u8BD1|\u7FFB\u8BD1|\u5BF9\u8BD1|\u5207\u6362|\u6A21\u5F0F)?|\u4E92\u8BD1(?:\u6A21\u5F0F)?|\u4E2D\u82F1\u6587\u4E92\u8BD1|auto)\\s*${SWITCH_SUFFIX}$`,
   "i"
 );
 var SWAP_DIRECTION = /^(?:(?:请|帮我|麻烦|现在)?(?:把语言|把方向|语言|方向)?(?:对调|互换|交换|调换|反转|颠倒)|(?:请|帮我|麻烦|现在)?(?:反过来|反向(?:翻译)?|切换方向|换个方向|换方向|调换方向|互换语言|对调语言)|(?:swap|flip|reverse)(?:\s+(?:languages?|direction))?)\s*(?:一下|吧|了)?\s*[。.!！?？]?$/i;
 var PAIR_DIRECTION_ZH = new RegExp(
-  `^${SWITCH_PREFIX}\\s*(?:\u4ECE|\u628A|\u5C06)?\\s*(${PAIR_LANG})\\s*(?:\u7FFB\u8BD1\u6210|\u7FFB\u8BD1\u4E3A|\u8BD1\u6210|\u8BD1\u4E3A|\u8BD1|\u7FFB\u6210|\u7FFB\u4E3A|\u7FFB|\u8F6C\u6210|\u8F6C\u4E3A|\u8F6C|\u5230|->|\u2192|=>)\\s*(${PAIR_LANG})\\s*${SWITCH_SUFFIX}$`,
+  `^${SWITCH_PREFIX}\\s*(?:\u4ECE|\u628A|\u5C06)?\\s*(${PAIR_LANG})\\s*(?:\u7FFB\u8BD1\u6210|\u7FFB\u8BD1\u4E3A|\u8BD1\u6210|\u8BD1\u4E3A|\u8BD1|\u7FFB\u6210|\u7FFB\u4E3A|\u7FFB|\u8F6C\u6210|\u8F6C\u4E3A|\u8F6C|\u5230|->|\u2192|=>|-)\\s*(${PAIR_LANG})\\s*${SWITCH_SUFFIX}$`,
   "i"
 );
 var PAIR_DIRECTION_EN = new RegExp(
@@ -1102,7 +1102,7 @@ var SOURCE_SET = new RegExp(
 var SOURCE_SET_EN = new RegExp(`source\\s+language\\s*(?:is|to|as)?\\s*(${LANG}|auto)`, "i");
 var RETRANSLATE = /^(?:重新翻译|重译|再翻译一遍|再译一次|重新译一遍|重新翻一下|再翻一次|重新翻译一遍)(?:一下)?[。.!！]?$/;
 var RETRANSLATE_LANG = new RegExp(
-  `^(?:\u91CD\u65B0(?:\u7FFB\u8BD1|\u8BD1|\u7FFB)|\u518D(?:\u7FFB\u8BD1|\u8BD1|\u7FFB)\u4E00\u904D)(?:\u6210|\u4E3A|\u5230)?\\s*(${LANG})\\s*[\u3002.!\uFF01]?$`,
+  `^(?:\u91CD\u65B0(?:\u7FFB\u8BD1|\u8BD1|\u7FFB)|\u91CD\u8BD1|\u518D(?:\u7FFB\u8BD1|\u8BD1|\u7FFB)\u4E00\u904D)(?:\u6210|\u4E3A|\u5230)?\\s*(${LANG})\\s*[\u3002.!\uFF01]?$`,
   "i"
 );
 var PRESERVE = /(保留|不要翻译|别翻译|不翻译|不用翻译|原样|保持不变|不要改|别改|keep|preserve|do not translate|don't translate|leave .* unchanged)/i;
@@ -1125,9 +1125,9 @@ function resolvePair(token) {
 function isShort(text, limit = SHORT_LIMIT) {
   return text.length <= limit;
 }
-function routeIntent(input) {
-  const text = input.trim();
-  if (!text) return { kind: "translate", text: "" };
+function parseSlashIntent(rawBody) {
+  const text = rawBody.trim();
+  if (!text) return null;
   const inlinePair = INLINE_PAIR_TRANSLATE.exec(text) ?? INLINE_PAIR_TRANSLATE_EN.exec(text);
   if (inlinePair && inlinePair[1] && inlinePair[2] && inlinePair[3]) {
     const source = resolvePair(inlinePair[1]);
@@ -1145,6 +1145,10 @@ function routeIntent(input) {
   if (inline && inline[1] && inline[2]) {
     const lang = resolve(inline[1]);
     if (lang) return { kind: "translate", text: inline[2].trim(), targetLanguage: lang.code };
+  }
+  const directLang = resolve(text);
+  if (directLang) {
+    return { kind: "set_target", language: directLang, persist: false };
   }
   if (isShort(text, 36)) {
     const autoPairMatch = AUTO_PAIR_EXPLICIT.exec(text) ?? AUTO_PAIR_ARROW.exec(text);
@@ -1221,7 +1225,13 @@ function routeIntent(input) {
     }
     if (REVISE.test(text)) return { kind: "revise", instruction: text };
   }
-  return { kind: "translate", text };
+  return null;
+}
+function routeIntent(input) {
+  const text = input.trim();
+  if (!text) return { kind: "translate", text: "" };
+  if (!text.startsWith("/")) return { kind: "translate", text };
+  return parseSlashIntent(text.slice(1)) ?? { kind: "translate", text };
 }
 function mergeStyle(current, patch) {
   const extra = patch.extra ? [.../* @__PURE__ */ new Set([...current.extra, ...patch.extra])].slice(-8) : current.extra;
@@ -2151,7 +2161,7 @@ function swapSessionDirection(prefs) {
     const desc = formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair);
     return {
       swapped: false,
-      message: `\u5F53\u524D\u5DF2\u662F${desc}\uFF0C\u8F93\u5165\u4E2D\u6587\u6216\u82F1\u6587\u4F1A\u81EA\u52A8\u4E92\u8BD1\uFF1B\u5982\u9700\u9501\u5B9A\u5355\u5411\uFF0C\u8BF7\u76F4\u63A5\u8BF4\u300C\u6C49\u8BD1\u82F1\u300D\u6216\u300C\u82F1\u8BD1\u6C49\u300D\u3002`
+      message: `\u5F53\u524D\u5DF2\u662F${desc}\uFF0C\u8F93\u5165\u4E2D\u6587\u6216\u82F1\u6587\u4F1A\u81EA\u52A8\u4E92\u8BD1\uFF1B\u5982\u9700\u9501\u5B9A\u5355\u5411\uFF0C\u8BF7\u8F93\u5165 /\u6C49\u8BD1\u82F1 \u6216 /\u82F1\u8BD1\u6C49\u3002`
     };
   }
   if (prefs.sourceLanguage !== "auto" && prefs.sourceLanguage !== prefs.targetLanguage) {
@@ -2173,15 +2183,6 @@ function swapSessionDirection(prefs) {
     message: `\u5DF2\u5BF9\u8C03\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`
   };
 }
-function shouldAutoRetranslate(last, nextSource, nextTarget) {
-  if (last.targetLanguage === nextTarget) return false;
-  if (nextSource === "auto") return true;
-  const sourceScript = scriptOf(nextSource);
-  const targetScript = scriptOf(nextTarget);
-  if (!sourceScript || !targetScript || sourceScript === targetScript) return true;
-  const detected = resolveAutoPairDirection(last.source, [nextSource, nextTarget]);
-  return detected.sourceLanguage === nextSource;
-}
 function recordTurn(ctx, source, outcome, targetLanguage) {
   const turn = { source, translation: outcome.text, targetLanguage, at: Date.now() };
   ctx.session.record(turn);
@@ -2198,16 +2199,7 @@ async function retranslateLast(ctx, signal) {
   const effective = resolveEffectivePrefs(last.source, ctx.session.prefs);
   await translateAndRecord(ctx, last.source, effective, signal);
 }
-async function handleNaturalLanguage(line, ctx, signal) {
-  const fileRefs = extractFileReferences(line);
-  if (fileRefs.length > 0) {
-    if (!ctx.translateFile) {
-      throw new Error("\u5F53\u524D\u4F1A\u8BDD\u672A\u542F\u7528\u6587\u4EF6\u7FFB\u8BD1");
-    }
-    await ctx.translateFile(fileRefs, stripFileReferences(line), signal);
-    return;
-  }
-  const intent = routeIntent(line);
+async function executeSlashIntent(intent, ctx, signal) {
   const prefs = ctx.session.prefs;
   switch (intent.kind) {
     case "translate": {
@@ -2226,7 +2218,7 @@ async function handleNaturalLanguage(line, ctx, signal) {
       prefs.autoPair = [intent.pair[0].code, intent.pair[1].code];
       prefs.sourceLanguage = "auto";
       prefs.targetLanguage = intent.pair[0].code;
-      info(
+      success(
         ctx.io,
         `\u5DF2\u5207\u6362\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`
       );
@@ -2234,10 +2226,8 @@ async function handleNaturalLanguage(line, ctx, signal) {
     }
     case "swap_languages": {
       const result = swapSessionDirection(prefs);
-      info(ctx.io, result.message);
-      if (result.swapped && ctx.session.last && shouldAutoRetranslate(ctx.session.last, prefs.sourceLanguage, prefs.targetLanguage)) {
-        await retranslateLast(ctx, signal);
-      }
+      if (result.swapped) success(ctx.io, result.message);
+      else info(ctx.io, result.message);
       return;
     }
     case "set_target": {
@@ -2250,20 +2240,14 @@ async function handleNaturalLanguage(line, ctx, signal) {
       }
       if (intent.persist) {
         await ctx.savePrefs(prefs);
-        info(ctx.io, `\u5DF2\u5C06\u5F53\u524D\u4F1A\u8BDD\u9ED8\u8BA4\u76EE\u6807\u8BED\u8A00\u8BBE\u4E3A${intent.language.label}\uFF08\u5168\u65B0\u542F\u52A8\u6A21\u5F0F\uFF0C\u4EC5\u672C\u6B21\u4F1A\u8BDD\u751F\u6548\uFF09`);
+        success(ctx.io, `\u5DF2\u5C06\u5F53\u524D\u4F1A\u8BDD\u76EE\u6807\u8BED\u8A00\u8BBE\u4E3A${intent.language.label}\uFF08\u5168\u65B0\u542F\u52A8\u6A21\u5F0F\uFF0C\u4EC5\u672C\u6B21\u4F1A\u8BDD\u751F\u6548\uFF09`);
         return;
       }
-      if (intent.source) {
-        info(
-          ctx.io,
-          `\u5DF2\u5207\u6362\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`
-        );
-      } else {
-        info(ctx.io, `\u672C\u6B21\u4F1A\u8BDD\u76EE\u6807\u8BED\u8A00\uFF1A${intent.language.label}`);
-      }
-      if (ctx.session.last && shouldAutoRetranslate(ctx.session.last, prefs.sourceLanguage, prefs.targetLanguage)) {
-        await retranslateLast(ctx, signal);
-      }
+      success(
+        ctx.io,
+        `\u5DF2\u5207\u6362\u7FFB\u8BD1\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`
+      );
+      if (ctx.session.last) dim(ctx.io, "\u76F4\u63A5\u8F93\u5165\u65B0\u6587\u672C\u5373\u53EF\u7FFB\u8BD1\uFF1B\u5982\u9700\u6309\u65B0\u65B9\u5411\u91CD\u8BD1\u4E0A\u4E00\u6BB5\uFF0C\u8BF7\u8F93\u5165 /\u91CD\u8BD1\u3002");
       return;
     }
     case "set_source": {
@@ -2272,10 +2256,10 @@ async function handleNaturalLanguage(line, ctx, signal) {
       if (prefs.sourceLanguage !== "auto" && prefs.sourceLanguage === prefs.targetLanguage) {
         prefs.targetLanguage = prefs.sourceLanguage === "zh" ? "en" : "zh";
       }
-      info(ctx.io, `\u6E90\u8BED\u8A00\uFF1A${languageLabel(prefs.sourceLanguage)}\uFF08\u5F53\u524D\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}\uFF09`);
-      if (ctx.session.last && shouldAutoRetranslate(ctx.session.last, prefs.sourceLanguage, prefs.targetLanguage)) {
-        await retranslateLast(ctx, signal);
-      }
+      success(
+        ctx.io,
+        `\u6E90\u8BED\u8A00\uFF1A${languageLabel(prefs.sourceLanguage)}\uFF08\u5F53\u524D\u65B9\u5411\uFF1A${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}\uFF09`
+      );
       return;
     }
     case "set_style": {
@@ -2288,8 +2272,8 @@ async function handleNaturalLanguage(line, ctx, signal) {
       if (!prefs.preserve.includes(intent.rule)) {
         prefs.preserve = [...prefs.preserve, intent.rule].slice(-12);
       }
-      info(ctx.io, `\u5DF2\u6DFB\u52A0\u4FDD\u7559\u89C4\u5219\uFF1A${intent.rule}`);
-      dim(ctx.io, "\u8F93\u5165\u201C\u91CD\u65B0\u7FFB\u8BD1\u201D\u53EF\u8BA9\u89C4\u5219\u4F5C\u7528\u4E8E\u4E0A\u4E00\u6BB5\u539F\u6587\u3002");
+      success(ctx.io, `\u5DF2\u6DFB\u52A0\u4FDD\u7559\u89C4\u5219\uFF1A${intent.rule}`);
+      dim(ctx.io, "\u8F93\u5165 /\u91CD\u8BD1 \u53EF\u8BA9\u89C4\u5219\u4F5C\u7528\u4E8E\u4E0A\u4E00\u6BB5\u539F\u6587\u3002");
       return;
     }
     case "retranslate": {
@@ -2326,26 +2310,43 @@ async function handleNaturalLanguage(line, ctx, signal) {
     }
   }
 }
+async function handleNaturalLanguage(line, ctx, signal) {
+  const fileRefs = extractFileReferences(line);
+  if (fileRefs.length > 0) {
+    if (!ctx.translateFile) {
+      throw new Error("\u5F53\u524D\u4F1A\u8BDD\u672A\u542F\u7528\u6587\u4EF6\u7FFB\u8BD1");
+    }
+    await ctx.translateFile(fileRefs, stripFileReferences(line), signal);
+    return;
+  }
+  const text = line.trim();
+  if (!text) {
+    info(ctx.io, "\u8BF7\u8F93\u5165\u8981\u7FFB\u8BD1\u7684\u6587\u672C\uFF0C\u6216\u8F93\u5165 /help \u67E5\u770B\u7528\u6CD5\u3002");
+    return;
+  }
+  const effective = resolveEffectivePrefs(text, ctx.session.prefs);
+  await translateAndRecord(ctx, text, effective, signal);
+}
 
 // src/commands.ts
 var HELP_LINES = [
-  "\u9ED8\u8BA4\u5F00\u542F\u300C\u4E2D\u21C4\u82F1\u300D\u81EA\u52A8\u4E92\u8BD1\uFF08\u8F93\u5165\u4E2D\u6587\u81EA\u52A8\u8BD1\u82F1\u6587\uFF0C\u8F93\u5165\u82F1\u6587\u81EA\u52A8\u8BD1\u4E2D\u6587\uFF09\uFF0C\u4E5F\u53EF\u4EE5\u968F\u65F6\u7528\u81EA\u7136\u8BED\u8A00\u5207\u6362\uFF1A",
-  "  Hello, how are you?        \u81EA\u52A8\u82F1\u8BD1\u6C49\uFF1B\u8F93\u5165\u4E2D\u6587\u81EA\u52A8\u6C49\u8BD1\u82F1",
-  "  \u6C49\u8BD1\u82F1 / \u82F1\u8BD1\u6C49 / \u4E2D\u8BD1\u82F1     \u9501\u5B9A\u5355\u5411\u7FFB\u8BD1\u65B9\u5411\uFF08\u652F\u6301 \u5207\u6362\u6C49\u8BD1\u82F1 / \u6211\u60F3\u82F1\u8BD1\u6C49 \u7B49\u53E3\u8BED\uFF09",
-  "  \u4E2D\u82F1\u4E92\u8BD1 / \u81EA\u52A8\u4E92\u8BD1          \u5207\u56DE\u53CC\u5411\u81EA\u52A8\u4E92\u8BD1\uFF08\u4E5F\u652F\u6301 \u4E2D\u65E5\u4E92\u8BD1 \u7B49\u8BED\u8A00\u5BF9\uFF09",
-  "  \u53CD\u8FC7\u6765 / \u5BF9\u8C03 / \u5207\u6362\u65B9\u5411     \u4E00\u952E\u53CD\u8F6C\u5F53\u524D\u6E90\u8BED\u8A00\u4E0E\u76EE\u6807\u8BED\u8A00",
-  "  \u7FFB\u8BD1\u6210\u65E5\u8BED / \u5207\u5230\u82F1\u6587        \u5207\u6362\u672C\u6B21\u4F1A\u8BDD\u76EE\u6807\u8BED\u8A00",
-  "  \u6C49\u8BD1\u82F1\uFF1A\u4ECA\u5929\u5929\u6C14\u771F\u597D         \u5355\u6B21\u6309\u6307\u5B9A\u65B9\u5411\u7FFB\u8BD1\u5192\u53F7\u540E\u7684\u6587\u672C",
-  "  \u518D\u6B63\u5F0F\u4E00\u70B9 / \u66F4\u53E3\u8BED\u5316\u4E00\u4E9B     \u8C03\u6574\u6587\u4F53\u5E76\u91CD\u8BD1\u4E0A\u4E00\u6BB5",
-  "  \u76F4\u8BD1\u4E00\u70B9 / \u610F\u8BD1\u4E00\u70B9          \u8C03\u6574\u76F4\u8BD1\u7A0B\u5EA6",
-  "  \u6DA6\u8272\u4E00\u4E0B / \u6362\u4E2A\u8BF4\u6CD5          \u57FA\u4E8E\u4E0A\u4E00\u7248\u8BD1\u6587\u4FEE\u6539",
-  "  \u91CD\u65B0\u7FFB\u8BD1 / \u91CD\u65B0\u7FFB\u8BD1\u6210\u82F1\u6587     \u91CD\u8BD1\u4E0A\u4E00\u6BB5\u539F\u6587",
-  "  \u4FDD\u7559\u4EE3\u7801\u548C\u53D8\u91CF\u540D\u4E0D\u7FFB\u8BD1        \u6DFB\u52A0\u4FDD\u7559\u89C4\u5219",
+  "\u4F7F\u7528\u539F\u5219\uFF1A\u4E0D\u5E26 / \u7684\u6240\u6709\u8F93\u5165\u4E00\u5F8B\u76F4\u63A5\u7FFB\u8BD1\uFF08\u7EDD\u4E0D\u4E0E\u6B63\u6587\u51B2\u7A81\uFF09\uFF1B\u4EE5 / \u5F00\u5934\u8868\u793A\u7ED9\u7A0B\u5E8F\u4E0B\u6307\u4EE4\u3002",
   "",
-  "\u659C\u6760\u547D\u4EE4\uFF08\u4E0D\u6D88\u8017\u7FFB\u8BD1\u8BF7\u6C42\uFF09\uFF1A",
-  "  /to <\u8BED\u8A00>        \u5FEB\u6377\u5207\u6362\u76EE\u6807\u8BED\u8A00\uFF08\u5982 /to en\u3001/to zh\u3001/to ja\u3001/to auto\uFF09",
-  "  /lang [\u65B9\u5411]      \u67E5\u770B\u6216\u5207\u6362\u65B9\u5411\uFF08\u5982 /lang auto\u3001/lang zh-en\u3001/lang en-zh\u3001/lang zh<->ja\uFF09",
-  "  /swap             \u4E00\u952E\u5BF9\u8C03\u5F53\u524D\u6E90\u8BED\u8A00\u4E0E\u76EE\u6807\u8BED\u8A00",
+  "\u9ED8\u8BA4\u5F00\u542F\u300C\u4E2D\u21C4\u82F1\u300D\u81EA\u52A8\u4E92\u8BD1\uFF08\u8F93\u5165\u4E2D\u6587\u81EA\u52A8\u8BD1\u82F1\u6587\uFF0C\u8F93\u5165\u82F1\u6587\u81EA\u52A8\u8BD1\u4E2D\u6587\uFF09\u3002",
+  "",
+  "\u65B9\u5411\u4E0E\u7FFB\u8BD1\u6307\u4EE4\uFF08\u5747\u4EE5 / \u5F00\u5934\uFF09\uFF1A",
+  "  /\u6C49\u8BD1\u82F1 /\u82F1\u8BD1\u6C49 /\u4E2D\u8BD1\u82F1    \u9501\u5B9A\u5355\u5411\u7FFB\u8BD1\u65B9\u5411\uFF08\u4E5F\u652F\u6301 /zh-en\u3001/en-zh\u3001/\u4E2D\u8BD1\u65E5 \u7B49\uFF09",
+  "  /\u4E2D\u82F1\u4E92\u8BD1 /\u81EA\u52A8\u4E92\u8BD1 /\u81EA\u52A8  \u5207\u56DE\u53CC\u5411\u81EA\u52A8\u4E92\u8BD1\uFF08\u4E5F\u652F\u6301 /\u4E2D\u65E5\u4E92\u8BD1\u3001/zh<->ja\uFF09",
+  "  /\u53CD\u8FC7\u6765 /\u5BF9\u8C03 /swap       \u4E00\u952E\u53CD\u8F6C\u5F53\u524D\u6E90\u8BED\u8A00\u4E0E\u76EE\u6807\u8BED\u8A00",
+  "  /\u82F1\u6587 /\u4E2D\u6587 /\u65E5\u8BED /to en  \u5FEB\u6377\u5207\u6362\u76EE\u6807\u8BED\u8A00\uFF08/to auto \u5207\u56DE\u4E2D\u82F1\u81EA\u52A8\u4E92\u8BD1\uFF09",
+  "  /lang [\u65B9\u5411]              \u67E5\u770B\u6216\u5207\u6362\u65B9\u5411\uFF08/lang auto\u3001/lang zh-en\u3001/lang en-zh\uFF09",
+  "  /\u6C49\u8BD1\u82F1\uFF1A\u4ECA\u5929\u5929\u6C14\u771F\u597D       \u5355\u6B21\u6309\u6307\u5B9A\u65B9\u5411\u7FFB\u8BD1\u5192\u53F7\u540E\u7684\u6587\u672C",
+  "  /\u518D\u6B63\u5F0F\u4E00\u70B9 /\u53E3\u8BED\u5316        \u8C03\u6574\u6587\u4F53\u5E76\u91CD\u8BD1\u4E0A\u4E00\u6BB5\uFF08\u4E5F\u652F\u6301 /\u76F4\u8BD1\u3001/\u610F\u8BD1\u3001/\u7B80\u6D01\uFF09",
+  "  /\u6DA6\u8272 /\u6362\u4E2A\u8BF4\u6CD5            \u57FA\u4E8E\u4E0A\u4E00\u7248\u8BD1\u6587\u4FEE\u6539",
+  "  /\u91CD\u8BD1 /\u91CD\u65B0\u7FFB\u8BD1\u6210\u82F1\u6587       \u6309\u5F53\u524D\u8BBE\u7F6E\u6216\u6307\u5B9A\u8BED\u8A00\u91CD\u8BD1\u4E0A\u4E00\u6BB5\u539F\u6587",
+  "  /\u4FDD\u7559\u4EE3\u7801\u548C\u53D8\u91CF\u540D\u4E0D\u7FFB\u8BD1     \u6DFB\u52A0\u4FDD\u7559\u89C4\u5219",
+  "",
+  "\u7CFB\u7EDF\u547D\u4EE4\uFF1A",
   "  /model            \u4ECE\u672C\u6B21\u53EF\u8FDE\u901A\u6A21\u578B\u4E2D\u641C\u7D22\u5E76\u5207\u6362",
   "  /model refresh    \u91CD\u65B0\u62C9\u53D6\u5E76\u6D4B\u8BD5\u6A21\u578B\u8FDE\u901A\u6027\uFF08\u4EC5\u4FDD\u7559\u53EF\u8FDE\u901A\u6A21\u578B\uFF09",
   "  /model test       \u91CD\u65B0\u6D4B\u8BD5\u5F53\u524D\u6A21\u578B\u8FDE\u901A\u6027",
@@ -2456,8 +2457,9 @@ async function showStatus(ctx) {
   info(io, `\u672C\u6B21\u53EF\u8FDE\u901A\u6A21\u578B\uFF1A${cached ? `${cached.count} \u4E2A\u6A21\u578B \xB7 ${new Date(cached.fetchedAt).toLocaleString()}` : "\u672A\u68C0\u6D4B"}`);
   dim(io, "\u4F1A\u8BDD\u72B6\u6001\uFF1A\u5168\u65B0\u7EAF\u4F1A\u8BDD\u6001\uFF08\u6BCF\u6B21\u542F\u52A8\u81EA\u52A8\u91CD\u7F6E\uFF0C\u4E0D\u8BFB\u5199\u672C\u5730\u914D\u7F6E\u4E0E\u7F13\u5B58\uFF09");
 }
-async function handleSlashCommand(line, ctx) {
-  const [rawCommand, ...rest] = line.trim().split(/\s+/);
+async function handleSlashCommand(line, ctx, signal) {
+  const trimmed = line.trim();
+  const [rawCommand, ...rest] = trimmed.split(/\s+/);
   const command = (rawCommand ?? "").toLowerCase();
   const arg = (rest[0] ?? "").toLowerCase();
   switch (command) {
@@ -2534,9 +2536,33 @@ async function handleSlashCommand(line, ctx) {
       if (!selected) dim(ctx.io, "\u672A\u66F4\u6539\u6A21\u578B\u3002");
       return { exit: false };
     }
-    default:
+    default: {
+      const body = trimmed.slice(1).trim();
+      const slashIntent = parseSlashIntent(body);
+      if (slashIntent) {
+        const turnCtx = ctx.turnCtx ?? {
+          io: ctx.io,
+          session: ctx.session,
+          service: {
+            translate: async () => {
+              throw new Error("\u5F53\u524D\u4E0A\u4E0B\u6587\u672A\u7ED1\u5B9A\u7FFB\u8BD1\u670D\u52A1");
+            },
+            review: async () => {
+              throw new Error("\u5F53\u524D\u4E0A\u4E0B\u6587\u672A\u7ED1\u5B9A\u7FFB\u8BD1\u670D\u52A1");
+            },
+            revise: async () => {
+              throw new Error("\u5F53\u524D\u4E0A\u4E0B\u6587\u672A\u7ED1\u5B9A\u7FFB\u8BD1\u670D\u52A1");
+            }
+          },
+          savePrefs: ctx.savePrefs ?? (async () => {
+          })
+        };
+        await executeSlashIntent(slashIntent, turnCtx, signal);
+        return { exit: false };
+      }
       warn(ctx.io, `\u672A\u77E5\u547D\u4EE4 ${command}\uFF0C\u8F93\u5165 /help \u67E5\u770B\u53EF\u7528\u547D\u4EE4\u3002`);
       return { exit: false };
+    }
   }
 }
 
@@ -2556,10 +2582,11 @@ async function runRepl(deps) {
     savePrefs: deps.savePrefs,
     translateFile: deps.translateFile
   };
+  const commandCtx = { ...deps.commands, turnCtx };
   const currentModel = deps.session.prefs.model;
   const [probeRecord, catalogInfo] = await Promise.all([
-    currentModel ? deps.commands.probes.get(currentModel) : Promise.resolve(null),
-    deps.commands.catalog.peek()
+    currentModel ? commandCtx.probes.get(currentModel) : Promise.resolve(null),
+    commandCtx.catalog.peek()
   ]);
   const latencyText = probeRecord?.latencyMs !== void 0 ? `\uFF08${probeRecord.latencyMs}ms\uFF09` : "";
   const poolText = catalogInfo ? ` \xB7 \u53EF\u7528\u6A21\u578B ${catalogInfo.count} \u4E2A` : "";
@@ -2570,7 +2597,7 @@ async function runRepl(deps) {
   );
   heading(io, "fy \xB7 NVIDIA AI \u7FFB\u8BD1");
   info(io, `\u6A21\u578B\uFF1A${currentModel ?? "\u672A\u9009\u62E9"}${latencyText}${poolText} \xB7 \u5F53\u524D\u65B9\u5411\uFF1A${directionText}`);
-  dim(io, "\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u53EF\u76F4\u63A5\u8BF4\u300C\u6C49\u8BD1\u82F1 / \u82F1\u8BD1\u6C49 / \u4E2D\u82F1\u4E92\u8BD1 / \u53CD\u8FC7\u6765\u300D\u6216\u7528 /to /lang /swap \u5207\u6362\uFF0C/help \u67E5\u770B\u5E2E\u52A9");
+  dim(io, "\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u4E0D\u5E26 / \u76F4\u63A5\u7FFB\u8BD1\uFF0C\u52A0 / \u4E0B\u6307\u4EE4\uFF08\u5982 /\u6C49\u8BD1\u82F1\u3001/\u82F1\u8BD1\u6C49\u3001/\u4E2D\u82F1\u4E92\u8BD1\u3001/\u518D\u6B63\u5F0F\u4E00\u70B9\u3001/\u6DA6\u8272\u3001/help\uFF09");
   info(io, "");
   const rl = readline.createInterface({
     input,
@@ -2589,12 +2616,12 @@ async function runRepl(deps) {
     const text = line.trim();
     if (!text) return;
     try {
+      inFlight = new AbortController();
       if (text.startsWith("/")) {
-        const result = await handleSlashCommand(text, deps.commands);
+        const result = await handleSlashCommand(text, commandCtx, inFlight.signal);
         if (result.exit) exiting = true;
         return;
       }
-      inFlight = new AbortController();
       await handleNaturalLanguage(text, turnCtx, inFlight.signal);
     } catch (error) {
       reportError(io, error, secrets);
@@ -2644,7 +2671,8 @@ async function runRepl(deps) {
       timer = setTimeout(flush, pasteWindow);
     }
     rl.on("line", (line) => {
-      if (line.trim().startsWith("/")) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
         if (timer) {
           clearTimeout(timer);
           timer = null;
@@ -3017,7 +3045,7 @@ async function runPrintMode(io, deps, prefs, client, instruction, options) {
       const intent = routeIntent(fileInstruction);
       if (intent.kind === "translate") {
         throw new FyError("usage", "\u6587\u4EF6\u6A21\u5F0F\u4E0D\u63A5\u53D7\u989D\u5916\u7684\u5F85\u7FFB\u8BD1\u6587\u672C", {
-          hint: "\u8BF7\u7528 -t / -f / --preset \u6307\u5B9A\u7FFB\u8BD1\u8981\u6C42\uFF0C\u4F8B\u5982 fy -i doc.md -t ja\u3002"
+          hint: "\u8BF7\u7528 -t / -f / --preset \u6216 /\u6307\u4EE4 \u6307\u5B9A\u7FFB\u8BD1\u8981\u6C42\uFF0C\u4F8B\u5982 fy -i doc.md -t ja \u6216 fy -i doc.md /\u7FFB\u8BD1\u6210\u65E5\u8BED\u3002"
         });
       }
       const applied = applySettingsIntent(prefs, fileInstruction);
@@ -3236,7 +3264,7 @@ async function main(deps) {
           const intent = routeIntent(fileInstruction);
           if (intent.kind === "translate") {
             throw new FyError("usage", "\u6587\u4EF6\u6A21\u5F0F\u4E0D\u63A5\u53D7\u989D\u5916\u7684\u5F85\u7FFB\u8BD1\u6587\u672C", {
-              hint: "\u8BF7\u7528 -t / -f / --preset \u6307\u5B9A\u7FFB\u8BD1\u8981\u6C42\u3002"
+              hint: "\u8BF7\u7528 -t / -f / --preset \u6216 /\u6307\u4EE4 \u6307\u5B9A\u7FFB\u8BD1\u8981\u6C42\uFF08\u4F8B\u5982 @doc.md /\u7FFB\u8BD1\u6210\u65E5\u8BED\uFF09\u3002"
             });
           }
           const applied = applySettingsIntent(session.prefs, fileInstruction);
