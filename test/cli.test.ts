@@ -174,9 +174,9 @@ describe('print mode', () => {
     expect(system).toContain('日语');
   });
 
-  it('honours natural language instructions in -p', async () => {
+  it('honours slash inline directives in -p while translating plain text verbatim', async () => {
     let system = '';
-    const result = await run(['-p', '-m', 'test/model', '翻译成日语：Hello'], {
+    const result = await run(['-p', '-m', 'test/model', '/翻译成日语：Hello'], {
       fetchImpl: async (_url, init) => {
         const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
         system = body.messages[0]?.content ?? '';
@@ -185,19 +185,31 @@ describe('print mode', () => {
     });
     expect(result.out).toBe('こんにちは\n');
     expect(system).toContain('日语');
+
+    let plainPayload = '';
+    const plain = await run(['-p', '-m', 'test/model', '-t', 'en', '汉译英'], {
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
+        plainPayload = body.messages[1]?.content ?? '';
+        return chatResponse('Chinese to English');
+      },
+    });
+    expect(plain.code).toBe(0);
+    expect(plain.out).toBe('Chinese to English\n');
+    expect(plainPayload).toContain('汉译英');
   });
 
-  it('handles a default-language instruction without writing persistent config', async () => {
-    const result = await run(['-p', '-m', 'test/model', '以后默认翻译成英文'], { fetchImpl: okFetch() });
+  it('handles a default-language slash directive without writing persistent config', async () => {
+    const result = await run(['-p', '-m', 'test/model', '/以后默认翻译成英文'], { fetchImpl: okFetch() });
     expect(result.code).toBe(0);
     expect(result.out).toBe('');
     expect(result.err).toContain('全新启动模式');
     expect(existsSync(configPath())).toBe(false);
   });
 
-  it('applies a language instruction to piped text without mutating disk config', async () => {
+  it('applies a slash language directive to piped text without mutating disk config', async () => {
     let system = '';
-    const result = await run(['-p', '-m', 'test/model', '翻译成日语'], {
+    const result = await run(['-p', '-m', 'test/model', '/翻译成日语'], {
       stdin: 'Hello\n',
       fetchImpl: async (_url, init) => {
         const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
@@ -316,7 +328,7 @@ describe('file mode', () => {
     await writeFile(inputPath, 'Hello API', 'utf8');
     await writeFile(glossaryPath, JSON.stringify({ API: '接口' }), 'utf8');
     let system = '';
-    const result = await run(['-i', inputPath, '-m', 'test/model', '翻译成日语', '--glossary', glossaryPath, '--preset', 'formal'], {
+    const result = await run(['-i', inputPath, '-m', 'test/model', '/翻译成日语', '--glossary', glossaryPath, '--preset', 'formal'], {
       fetchImpl: async (_url, init) => {
         const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
         system = body.messages[0]?.content ?? '';
@@ -491,7 +503,7 @@ describe('interactive fresh startup & model connectivity probing', () => {
     const first = await run([], {
       tty: true,
       interactiveOverride: true,
-      stdinLines: ['以后默认翻译成英文', '再正式一点', '/status', '/exit'],
+      stdinLines: ['/以后默认翻译成英文', '/再正式一点', '/status', '/exit'],
       fetchImpl: okFetch('今天天气很好。'),
     });
 
@@ -519,21 +531,24 @@ describe('interactive fresh startup & model connectivity probing', () => {
     expect(existsSync(configPath())).toBe(false);
   });
 
-  it('defaults to bidirectional zh<->en in interactive mode and honours natural direction switches', async () => {
+  it('defaults to bidirectional zh<->en in interactive mode and honours slash direction switches without colliding with plain text', async () => {
     const systemPrompts: string[] = [];
+    const userPayloads: string[] = [];
     const fetchImpl: FetchLike = async (url, init) => {
       if (url.endsWith('/models')) return modelsResponse(['fast/m']);
       const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
       const userText = body.messages[1]?.content ?? '';
       if (userText.includes('The weather is nice today')) return chatResponse('今天天气很好。');
       systemPrompts.push(body.messages[0]?.content ?? '');
-      return chatResponse(userText.includes('你好') ? 'Hello' : '你好');
+      userPayloads.push(userText);
+      if (userText.includes('汉译英')) return chatResponse('Chinese to English');
+      return chatResponse(userText.includes('你好') || userText.includes('测试文本') ? 'Hello' : '你好');
     };
 
     const result = await run([], {
       tty: true,
       interactiveOverride: true,
-      stdinLines: ['Hello', '你好', '汉译英', '测试文本', '英译汉', '/swap', '/lang auto', '/exit'],
+      stdinLines: ['Hello', '你好', '/汉译英', '汉译英', '/英译汉', '/swap', '/中英互译', '/exit'],
       fetchImpl,
     });
 
@@ -542,10 +557,11 @@ describe('interactive fresh startup & model connectivity probing', () => {
     expect(systemPrompts[0]).toContain('中文');
     expect(systemPrompts[1]).toContain('英文');
     expect(systemPrompts[2]).toContain('英文');
+    expect(userPayloads[2]).toContain('汉译英');
+    expect(result.out).toContain('Chinese to English\n');
     expect(result.err).toContain('[中⇄英] >');
     expect(result.err).toContain('[中→英] >');
     expect(result.err).toContain('[英→中] >');
-    expect(result.out).not.toContain('Chinese to English');
   });
 
   it('honours an explicit reachable -m model and rejects an unreachable -m model', async () => {

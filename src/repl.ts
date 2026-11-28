@@ -38,11 +38,12 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
     savePrefs: deps.savePrefs,
     translateFile: deps.translateFile,
   };
+  const commandCtx: CommandContext = { ...deps.commands, turnCtx };
 
   const currentModel = deps.session.prefs.model;
   const [probeRecord, catalogInfo] = await Promise.all([
-    currentModel ? deps.commands.probes.get(currentModel) : Promise.resolve(null),
-    deps.commands.catalog.peek(),
+    currentModel ? commandCtx.probes.get(currentModel) : Promise.resolve(null),
+    commandCtx.catalog.peek(),
   ]);
   const latencyText = probeRecord?.latencyMs !== undefined ? `（${probeRecord.latencyMs}ms）` : '';
   const poolText = catalogInfo ? ` · 可用模型 ${catalogInfo.count} 个` : '';
@@ -54,7 +55,7 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
 
   heading(io, 'fy · NVIDIA AI 翻译');
   info(io, `模型：${currentModel ?? '未选择'}${latencyText}${poolText} · 当前方向：${directionText}`);
-  dim(io, '全新会话状态 · 可直接说「汉译英 / 英译汉 / 中英互译 / 反过来」或用 /to /lang /swap 切换，/help 查看帮助');
+  dim(io, '全新会话状态 · 不带 / 直接翻译，加 / 下指令（如 /汉译英、/英译汉、/中英互译、/再正式一点、/润色、/help）');
   info(io, '');
 
   const rl = readline.createInterface({
@@ -76,12 +77,12 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
     const text = line.trim();
     if (!text) return;
     try {
+      inFlight = new AbortController();
       if (text.startsWith('/')) {
-        const result = await handleSlashCommand(text, deps.commands);
+        const result = await handleSlashCommand(text, commandCtx, inFlight.signal);
         if (result.exit) exiting = true;
         return;
       }
-      inFlight = new AbortController();
       await handleNaturalLanguage(text, turnCtx, inFlight.signal);
     } catch (error) {
       reportError(io, error, secrets);
@@ -138,7 +139,8 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
     }
 
     rl.on('line', (line) => {
-      if (line.trim().startsWith('/')) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
         if (timer) {
           clearTimeout(timer);
           timer = null;

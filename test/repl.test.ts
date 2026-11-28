@@ -20,6 +20,9 @@ function harness(fetchImpl: FetchLike, prefs: Partial<Preferences> = {}, transla
   const session = new Session({ ...DEFAULT_PREFERENCES, model: 'test/model', ...prefs });
   const input = fakeStdin(false);
   const saved: Preferences[] = [];
+  const savePrefs = async (next: Preferences) => {
+    saved.push(JSON.parse(JSON.stringify(next)) as Preferences);
+  };
   const commands: CommandContext = {
     io,
     session,
@@ -28,15 +31,14 @@ function harness(fetchImpl: FetchLike, prefs: Partial<Preferences> = {}, transla
     selectModel: vi.fn(async () => null),
     retestModel: vi.fn(async () => null),
     apiKeyPresent: true,
+    savePrefs,
   };
   const done = runRepl({
     io,
     session,
     service: new TranslationService(client),
     commands,
-    savePrefs: async (next) => {
-      saved.push(JSON.parse(JSON.stringify(next)) as Preferences);
-    },
+    savePrefs,
     input,
     pasteWindowMs: 5,
     secrets: [KEY],
@@ -122,10 +124,10 @@ describe('REPL basics', () => {
     const { fetchImpl } = bodies();
     const translateFile = vi.fn(async (_refs: FileReference[], _instruction: string) => {});
     const h = harness(fetchImpl, {}, translateFile);
-    h.input.write('@doc.md 翻译成日语\n');
+    h.input.write('@doc.md /翻译成日语\n');
     await vi.waitFor(() => expect(translateFile).toHaveBeenCalledOnce());
     expect(translateFile.mock.calls[0]?.[0]).toEqual([{ raw: '@doc.md', path: 'doc.md' }]);
-    expect(translateFile.mock.calls[0]?.[1]).toBe('翻译成日语');
+    expect(translateFile.mock.calls[0]?.[1]).toBe('/翻译成日语');
     h.input.write('/exit\n');
     await h.done;
   });
@@ -146,13 +148,13 @@ describe('REPL basics', () => {
   });
 });
 
-describe('REPL multi-turn behaviour', () => {
-  it('re-translates the last source when the style changes', async () => {
+describe('REPL multi-turn & slash directive behaviour', () => {
+  it('re-translates the last source when style changes via slash directive', async () => {
     const { calls, fetchImpl } = bodies();
     const h = harness(fetchImpl);
     h.input.write('Hello\n');
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    h.input.write('再正式一点\n');
+    h.input.write('/再正式一点\n');
     await vi.waitFor(() => expect(calls).toHaveLength(2));
     const system = (calls[1]?.messages as { content: string }[])[0]?.content ?? '';
     expect(system).toContain('正式');
@@ -162,25 +164,64 @@ describe('REPL multi-turn behaviour', () => {
     await h.done;
   });
 
-  it('switches target language and re-translates', async () => {
+  it('switches direction cleanly via /汉译英 and /英译汉 without firing extra requests, and translates plain 汉译英 verbatim', async () => {
     const { calls, fetchImpl } = bodies();
-    const h = harness(fetchImpl);
-    h.input.write('Hello\n');
+    const h = harness(fetchImpl, { autoPair: ['zh', 'en'] });
+
+    // Non-slash "汉译英" is treated strictly as text to translate (no collision).
+    h.input.write('汉译英\n');
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    h.input.write('改成英文\n');
-    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect((calls[0]?.messages as { content: string }[])[0]?.content).toContain('英文');
+    expect((calls[0]?.messages as { content: string }[])[1]?.content).toContain('汉译英');
+
+    // Leading slash "/汉译英" switches direction with 0 translation calls.
+    h.input.write('/汉译英\n');
+    await vi.waitFor(() => expect(h.stderr.text()).toContain('中文 → 英文'));
+    expect(calls).toHaveLength(1);
+    expect(h.session.prefs.sourceLanguage).toBe('zh');
     expect(h.session.prefs.targetLanguage).toBe('en');
-    expect((calls[1]?.messages as { content: string }[])[0]?.content).toContain('英文');
+    expect(h.session.prefs.autoPair).toBeNull();
+
+    // "/英译汉" switches direction immediately with 0 extra translation calls.
+    h.input.write('/英译汉\n');
+    await vi.waitFor(() => expect(h.stderr.text()).toContain('英文 → 中文'));
+    expect(calls).toHaveLength(1);
+    expect(h.session.prefs.sourceLanguage).toBe('en');
+    expect(h.session.prefs.targetLanguage).toBe('zh');
+
+    // "/中英互译" returns to bidirectional auto-pair.
+    h.input.write('/中英互译\n');
+    await vi.waitFor(() => expect(h.session.prefs.autoPair).toEqual(['zh', 'en']));
+    expect(calls).toHaveLength(1);
+
     h.input.write('/exit\n');
     await h.done;
   });
 
-  it('persists the default language without re-translating', async () => {
+  it('switches target via /改成英文 and retranslates only when asked via /重译', async () => {
     const { calls, fetchImpl } = bodies();
     const h = harness(fetchImpl);
     h.input.write('Hello\n');
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    h.input.write('以后默认翻译成英文\n');
+
+    h.input.write('/改成英文\n');
+    await vi.waitFor(() => expect(h.session.prefs.targetLanguage).toBe('en'));
+    expect(calls).toHaveLength(1);
+
+    h.input.write('/重译\n');
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    expect((calls[1]?.messages as { content: string }[])[0]?.content).toContain('英文');
+
+    h.input.write('/exit\n');
+    await h.done;
+  });
+
+  it('handles /以后默认翻译成英文 without re-translating', async () => {
+    const { calls, fetchImpl } = bodies();
+    const h = harness(fetchImpl);
+    h.input.write('Hello\n');
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    h.input.write('/以后默认翻译成英文\n');
     await vi.waitFor(() => expect(h.saved).toHaveLength(1));
     expect(h.saved[0]?.targetLanguage).toBe('en');
     expect(calls).toHaveLength(1);
@@ -188,12 +229,12 @@ describe('REPL multi-turn behaviour', () => {
     await h.done;
   });
 
-  it('revises the previous translation', async () => {
+  it('revises the previous translation via /润色一下', async () => {
     const { calls, fetchImpl } = bodies();
     const h = harness(fetchImpl);
     h.input.write('Hello\n');
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    h.input.write('润色一下\n');
+    h.input.write('/润色一下\n');
     await vi.waitFor(() => expect(calls).toHaveLength(2));
     const user = (calls[1]?.messages as { content: string }[])[1]?.content ?? '';
     expect(user).toContain('<previous_translation>\n你好\n</previous_translation>');
@@ -202,10 +243,10 @@ describe('REPL multi-turn behaviour', () => {
     await h.done;
   });
 
-  it('warns when there is nothing to revise', async () => {
+  it('adjusts style without translating when there is no prior turn', async () => {
     const { calls, fetchImpl } = bodies();
     const h = harness(fetchImpl);
-    h.input.write('再正式一点\n');
+    h.input.write('/再正式一点\n');
     await vi.waitFor(() => expect(h.stderr.text()).toContain('文体已调整'));
     expect(calls).toHaveLength(0);
     h.input.write('/exit\n');
@@ -247,45 +288,6 @@ describe('REPL multi-turn behaviour', () => {
     h.input.write('今天天气很好，我想喝一杯茶。\n');
     await vi.waitFor(() => expect(calls).toHaveLength(2));
     expect((calls[1]?.messages as { content: string }[])[0]?.content).toContain('英文');
-
-    h.input.write('/exit\n');
-    await h.done;
-  });
-
-  it('switches cleanly between 汉译英 and 英译汉 without translating the command or mis-retranslating', async () => {
-    const { calls, fetchImpl } = bodies();
-    const h = harness(fetchImpl, { autoPair: ['zh', 'en'] });
-
-    // Say "汉译英" directly — must NOT send a translation request ("Chinese to English").
-    h.input.write('汉译英\n');
-    await vi.waitFor(() => expect(h.stderr.text()).toContain('中文 → 英文'));
-    expect(calls).toHaveLength(0);
-    expect(h.session.prefs.sourceLanguage).toBe('zh');
-    expect(h.session.prefs.targetLanguage).toBe('en');
-    expect(h.session.prefs.autoPair).toBeNull();
-
-    // Translate Chinese text under 汉译英.
-    h.input.write('你好世界\n');
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect((calls[0]?.messages as { content: string }[])[0]?.content).toContain('英文');
-
-    // Switch to 英译汉 to prepare for upcoming English input — must NOT retranslate previous Chinese text into Chinese!
-    h.input.write('切换成英译汉\n');
-    await vi.waitFor(() => expect(h.stderr.text()).toContain('英文 → 中文'));
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(calls).toHaveLength(1);
-    expect(h.session.prefs.sourceLanguage).toBe('en');
-    expect(h.session.prefs.targetLanguage).toBe('zh');
-
-    // Now translate English input.
-    h.input.write('Good morning\n');
-    await vi.waitFor(() => expect(calls).toHaveLength(2));
-    expect((calls[1]?.messages as { content: string }[])[0]?.content).toContain('中文');
-
-    // Switch back to bidirectional auto-pair.
-    h.input.write('中英互译\n');
-    await vi.waitFor(() => expect(h.session.prefs.autoPair).toEqual(['zh', 'en']));
-    expect(calls).toHaveLength(2);
 
     h.input.write('/exit\n');
     await h.done;

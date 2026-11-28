@@ -22,14 +22,14 @@ const LANG = languageAlternation();
 const PAIR_LANG = pairLanguageAlternation();
 const SHORT_LIMIT = 28;
 
-// Common natural-language wrappers people type when switching translation direction.
+// Common natural-language wrappers accepted after a leading "/".
 const SWITCH_PREFIX =
   '(?:(?:请|帮我|给我|麻烦|现在|接下来|下面|先|那|改一下|换一下)[，,\\s]*)*' +
   '(?:(?:我想|我要|想|要|能不能|可以)?\\s*(?:帮我|给我|请)?\\s*(?:把方向|把语言|方向|语言)?' +
   '(?:切换成|切换为|切换到|切换|切回|切到|换成|换回|换为|改成|改为|改回|变成|变为|设为|设置为|设定为|调成|调为|开启|启用|进入|恢复|使用|用|做|来个|走)?)?';
 const SWITCH_SUFFIX = '(?:翻译|模式|方向)?\\s*(?:吧|一下|好了|了|呀|啊|呢|吗)?\\s*[。.!！?？]?';
 
-// Inline translation with explicit payload after a colon/comma.
+// Inline translation with explicit payload after a colon/comma (e.g. /汉译英：你好).
 const INLINE_TRANSLATE = new RegExp(
   `^(?:请|帮我|麻烦)?(?:把|将)?(?:这段|下面|以下)?(?:话|文本|内容)?(?:翻译成|译成|翻成|翻译为|译为|用|改成|换成)\\s*(${LANG})\\s*[:：,，]\\s*([\\s\\S]+)$`,
   'i',
@@ -39,7 +39,7 @@ const INLINE_TRANSLATE_EN = new RegExp(
   'i',
 );
 const INLINE_PAIR_TRANSLATE = new RegExp(
-  `^(?:请|帮我|麻烦)?(?:从|把|将)?\\s*(${PAIR_LANG})\\s*(?:翻译成|翻译为|译成|译为|译|翻成|翻为|翻|转成|转为|转|到|->|→|=>)\\s*(${PAIR_LANG})\\s*[:：,，]\\s*([\\s\\S]+)$`,
+  `^(?:请|帮我|麻烦)?(?:从|把|将)?\\s*(${PAIR_LANG})\\s*(?:翻译成|翻译为|译成|译为|译|翻成|翻为|翻|转成|转为|转|到|->|→|=>|-)\\s*(${PAIR_LANG})\\s*[:：,，]\\s*([\\s\\S]+)$`,
   'i',
 );
 const INLINE_PAIR_TRANSLATE_EN = new RegExp(
@@ -47,7 +47,7 @@ const INLINE_PAIR_TRANSLATE_EN = new RegExp(
   'i',
 );
 
-// Bidirectional auto-translation (e.g. 中英互译 / 自动互译 / 双向互译 / zh<->en).
+// Bidirectional auto-translation (e.g. /中英互译 /自动互译 /自动 /zh<->en).
 const AUTO_PAIR_EXPLICIT = new RegExp(
   `^${SWITCH_PREFIX}\\s*(${PAIR_LANG})\\s*(?:和|与|、|/|⇄|↔|<->|<=>)?\\s*(${PAIR_LANG})\\s*(?:自动|智能|双向)?(?:互译|对译|互翻)${SWITCH_SUFFIX}$`,
   'i',
@@ -57,17 +57,17 @@ const AUTO_PAIR_ARROW = new RegExp(
   'i',
 );
 const AUTO_PAIR_GENERIC = new RegExp(
-  `^(?:${SWITCH_PREFIX}\\s*(?:(?:自动|智能|双向)(?:互译|翻译|对译|切换|模式)|互译(?:模式)?|中英文互译)|(?:请|帮我|麻烦|现在)?(?:切换成|切换为|切换到|切回|切到|恢复|开启|用)\\s*自动)\\s*${SWITCH_SUFFIX}$`,
+  `^${SWITCH_PREFIX}\\s*(?:(?:自动|智能|双向)(?:互译|翻译|对译|切换|模式)?|互译(?:模式)?|中英文互译|auto)\\s*${SWITCH_SUFFIX}$`,
   'i',
 );
 
-// Swap/reverse direction (e.g. 反过来 / 对调 / 切换方向 / swap).
+// Swap/reverse direction (e.g. /反过来 /对调 /切换方向 /swap).
 const SWAP_DIRECTION =
   /^(?:(?:请|帮我|麻烦|现在)?(?:把语言|把方向|语言|方向)?(?:对调|互换|交换|调换|反转|颠倒)|(?:请|帮我|麻烦|现在)?(?:反过来|反向(?:翻译)?|切换方向|换个方向|换方向|调换方向|互换语言|对调语言)|(?:swap|flip|reverse)(?:\s+(?:languages?|direction))?)\s*(?:一下|吧|了)?\s*[。.!！?？]?$/i;
 
-// Explicit source -> target direction switching (e.g. 汉译英 / 英译汉 / 我想汉译英 / 把中文翻译成英文 / zh->en).
+// Explicit source -> target direction switching (e.g. /汉译英 /英译汉 /zh-en /把中文翻译成英文).
 const PAIR_DIRECTION_ZH = new RegExp(
-  `^${SWITCH_PREFIX}\\s*(?:从|把|将)?\\s*(${PAIR_LANG})\\s*(?:翻译成|翻译为|译成|译为|译|翻成|翻为|翻|转成|转为|转|到|->|→|=>)\\s*(${PAIR_LANG})\\s*${SWITCH_SUFFIX}$`,
+  `^${SWITCH_PREFIX}\\s*(?:从|把|将)?\\s*(${PAIR_LANG})\\s*(?:翻译成|翻译为|译成|译为|译|翻成|翻为|翻|转成|转为|转|到|->|→|=>|-)\\s*(${PAIR_LANG})\\s*${SWITCH_SUFFIX}$`,
   'i',
 );
 const PAIR_DIRECTION_EN = new RegExp(
@@ -103,7 +103,7 @@ const SOURCE_SET_EN = new RegExp(`source\\s+language\\s*(?:is|to|as)?\\s*(${LANG
 
 const RETRANSLATE = /^(?:重新翻译|重译|再翻译一遍|再译一次|重新译一遍|重新翻一下|再翻一次|重新翻译一遍)(?:一下)?[。.!！]?$/;
 const RETRANSLATE_LANG = new RegExp(
-  `^(?:重新(?:翻译|译|翻)|再(?:翻译|译|翻)一遍)(?:成|为|到)?\\s*(${LANG})\\s*[。.!！]?$`,
+  `^(?:重新(?:翻译|译|翻)|重译|再(?:翻译|译|翻)一遍)(?:成|为|到)?\\s*(${LANG})\\s*[。.!！]?$`,
   'i',
 );
 
@@ -141,11 +141,15 @@ function isShort(text: string, limit = SHORT_LIMIT): boolean {
   return text.length <= limit;
 }
 
-export function routeIntent(input: string): Intent {
-  const text = input.trim();
-  if (!text) return { kind: 'translate', text: '' };
+/**
+ * Parses a command payload (with leading "/" already stripped) into a structured intent.
+ * Returns null if the slash payload does not match any known control or inline-translation directive.
+ */
+export function parseSlashIntent(rawBody: string): Intent | null {
+  const text = rawBody.trim();
+  if (!text) return null;
 
-  // 1. Inline one-shot translation with explicit payload after colon/comma.
+  // 1. Inline one-shot translation with explicit payload after colon/comma (e.g. /汉译英：你好).
   const inlinePair = INLINE_PAIR_TRANSLATE.exec(text) ?? INLINE_PAIR_TRANSLATE_EN.exec(text);
   if (inlinePair && inlinePair[1] && inlinePair[2] && inlinePair[3]) {
     const source = resolvePair(inlinePair[1]);
@@ -166,7 +170,13 @@ export function routeIntent(input: string): Intent {
     if (lang) return { kind: 'translate', text: inline[2].trim(), targetLanguage: lang.code };
   }
 
-  // 2. Bidirectional auto-translation switching (e.g. 中英互译 / 自动互译 / zh<->en).
+  // 2. Direct single-language shorthand after "/" (e.g. /en, /zh, /中文, /英文, /日语).
+  const directLang = resolve(text);
+  if (directLang) {
+    return { kind: 'set_target', language: directLang, persist: false };
+  }
+
+  // 3. Bidirectional auto-translation switching (e.g. /中英互译 /自动互译 /自动 /zh<->en).
   if (isShort(text, 36)) {
     const autoPairMatch = AUTO_PAIR_EXPLICIT.exec(text) ?? AUTO_PAIR_ARROW.exec(text);
     if (autoPairMatch && autoPairMatch[1] && autoPairMatch[2]) {
@@ -183,12 +193,12 @@ export function routeIntent(input: string): Intent {
     }
   }
 
-  // 3. Swap/reverse current translation direction.
+  // 4. Swap/reverse current translation direction.
   if (isShort(text, 24) && SWAP_DIRECTION.test(text)) {
     return { kind: 'swap_languages' };
   }
 
-  // 4. Explicit source -> target direction switching (e.g. 汉译英 / 英译汉 / 切换成中译英 / 把中文翻成英文 / Chinese to English).
+  // 5. Explicit source -> target direction switching (e.g. /汉译英 /英译汉 /zh-en /Chinese to English).
   if (isShort(text, 40)) {
     const pairMatch = PAIR_DIRECTION_ZH.exec(text) ?? PAIR_DIRECTION_EN.exec(text);
     if (pairMatch && pairMatch[1] && pairMatch[2]) {
@@ -200,7 +210,7 @@ export function routeIntent(input: string): Intent {
     }
   }
 
-  // 5. Default/persistent target phrasing.
+  // 6. Default/persistent target phrasing.
   if (isShort(text, 40) && PERSIST_HINT.test(text)) {
     const persist = PERSIST_TARGET.exec(text) ?? PERSIST_TARGET_EN.exec(text);
     const token = persist?.[1] ?? persist?.[2];
@@ -210,7 +220,7 @@ export function routeIntent(input: string): Intent {
     }
   }
 
-  // 6. Retranslate commands.
+  // 7. Retranslate commands.
   const retranslateLang = RETRANSLATE_LANG.exec(text);
   if (retranslateLang && retranslateLang[1]) {
     const lang = resolve(retranslateLang[1]);
@@ -218,7 +228,7 @@ export function routeIntent(input: string): Intent {
   }
   if (RETRANSLATE.test(text)) return { kind: 'retranslate' };
 
-  // 7. Single-target language switch (e.g. 翻译成日语 / 切到英文 / 切回中文 / 我要英文).
+  // 8. Single-target language switch (e.g. /翻译成日语 /切到英文 /切回中文).
   if (isShort(text, 36)) {
     const sessionTarget = SESSION_TARGET.exec(text) ?? SESSION_TARGET_EN.exec(text);
     const token = sessionTarget?.[1] ?? sessionTarget?.[2];
@@ -228,7 +238,7 @@ export function routeIntent(input: string): Intent {
     }
   }
 
-  // 8. Source language specification.
+  // 9. Source language specification.
   if (/(源语言|原文语言|原文|source language)/i.test(text) && isShort(text, 40)) {
     const sourceMatch = SOURCE_SET.exec(text) ?? SOURCE_SET_EN.exec(text);
     if (sourceMatch && sourceMatch[1]) {
@@ -245,7 +255,7 @@ export function routeIntent(input: string): Intent {
     if (lang) return { kind: 'set_source', language: lang };
   }
 
-  // 9. Preserve rules & style/revise intents.
+  // 10. Preserve rules & style/revise intents.
   if (isShort(text, 60) && PRESERVE.test(text)) {
     return { kind: 'add_preserve', rule: text.replace(/^(?:请|帮我|麻烦)\s*/, '') };
   }
@@ -259,7 +269,19 @@ export function routeIntent(input: string): Intent {
     if (REVISE.test(text)) return { kind: 'revise', instruction: text };
   }
 
-  return { kind: 'translate', text };
+  return null;
+}
+
+/**
+ * Routes any user input:
+ * - Only "/" prefixed inputs are interpreted as control/directive intents.
+ * - All non-slash inputs are ALWAYS treated as literal source text to translate (zero collision).
+ */
+export function routeIntent(input: string): Intent {
+  const text = input.trim();
+  if (!text) return { kind: 'translate', text: '' };
+  if (!text.startsWith('/')) return { kind: 'translate', text };
+  return parseSlashIntent(text.slice(1)) ?? { kind: 'translate', text };
 }
 
 export function mergeStyle(current: Style, patch: Partial<Style>): Style {

@@ -1,4 +1,5 @@
 import { describeStyle, resolveStylePreset, STYLE_PRESETS, type Preferences } from './config.js';
+import { parseSlashIntent } from './intent.js';
 import {
   findPairLanguage,
   formatDirectionDescription,
@@ -6,7 +7,7 @@ import {
 } from './languages.js';
 import { STATUS_LABELS, type ModelCatalog, type ProbeStore } from './models.js';
 import type { Session } from './session.js';
-import { swapSessionDirection } from './turn.js';
+import { executeSlashIntent, swapSessionDirection, type TurnContext } from './turn.js';
 import { dim, heading, info, success, warn, type IO } from './ui.js';
 
 export interface CommandContext {
@@ -19,6 +20,7 @@ export interface CommandContext {
   apiKeyPresent: boolean;
   apiMode?: 'nvidia' | 'project';
   savePrefs?: (prefs: Preferences) => Promise<void>;
+  turnCtx?: TurnContext;
 }
 
 export interface CommandResult {
@@ -26,23 +28,23 @@ export interface CommandResult {
 }
 
 const HELP_LINES = [
-  '默认开启「中⇄英」自动互译（输入中文自动译英文，输入英文自动译中文），也可以随时用自然语言切换：',
-  '  Hello, how are you?        自动英译汉；输入中文自动汉译英',
-  '  汉译英 / 英译汉 / 中译英     锁定单向翻译方向（支持 切换汉译英 / 我想英译汉 等口语）',
-  '  中英互译 / 自动互译          切回双向自动互译（也支持 中日互译 等语言对）',
-  '  反过来 / 对调 / 切换方向     一键反转当前源语言与目标语言',
-  '  翻译成日语 / 切到英文        切换本次会话目标语言',
-  '  汉译英：今天天气真好         单次按指定方向翻译冒号后的文本',
-  '  再正式一点 / 更口语化一些     调整文体并重译上一段',
-  '  直译一点 / 意译一点          调整直译程度',
-  '  润色一下 / 换个说法          基于上一版译文修改',
-  '  重新翻译 / 重新翻译成英文     重译上一段原文',
-  '  保留代码和变量名不翻译        添加保留规则',
+  '使用原则：不带 / 的所有输入一律直接翻译（绝不与正文冲突）；以 / 开头表示给程序下指令。',
   '',
-  '斜杠命令（不消耗翻译请求）：',
-  '  /to <语言>        快捷切换目标语言（如 /to en、/to zh、/to ja、/to auto）',
-  '  /lang [方向]      查看或切换方向（如 /lang auto、/lang zh-en、/lang en-zh、/lang zh<->ja）',
-  '  /swap             一键对调当前源语言与目标语言',
+  '默认开启「中⇄英」自动互译（输入中文自动译英文，输入英文自动译中文）。',
+  '',
+  '方向与翻译指令（均以 / 开头）：',
+  '  /汉译英 /英译汉 /中译英    锁定单向翻译方向（也支持 /zh-en、/en-zh、/中译日 等）',
+  '  /中英互译 /自动互译 /自动  切回双向自动互译（也支持 /中日互译、/zh<->ja）',
+  '  /反过来 /对调 /swap       一键反转当前源语言与目标语言',
+  '  /英文 /中文 /日语 /to en  快捷切换目标语言（/to auto 切回中英自动互译）',
+  '  /lang [方向]              查看或切换方向（/lang auto、/lang zh-en、/lang en-zh）',
+  '  /汉译英：今天天气真好       单次按指定方向翻译冒号后的文本',
+  '  /再正式一点 /口语化        调整文体并重译上一段（也支持 /直译、/意译、/简洁）',
+  '  /润色 /换个说法            基于上一版译文修改',
+  '  /重译 /重新翻译成英文       按当前设置或指定语言重译上一段原文',
+  '  /保留代码和变量名不翻译     添加保留规则',
+  '',
+  '系统命令：',
   '  /model            从本次可连通模型中搜索并切换',
   '  /model refresh    重新拉取并测试模型连通性（仅保留可连通模型）',
   '  /model test       重新测试当前模型连通性',
@@ -110,7 +112,7 @@ function handleLangCommand(args: string[], ctx: CommandContext): void {
     return;
   }
 
-  // Bidirectional pair: zh<->ja / 中⇄日 / 中日互译
+  // Bidirectional pair: zh<->ja / 中⇄日
   const biMatch = /^([^\s<⇄↔]+)\s*(?:<->|<=>|⇄|↔)\s*([^\s<⇄↔]+)$/.exec(raw);
   if (biMatch && biMatch[1] && biMatch[2]) {
     const first = findPairLanguage(biMatch[1]);
@@ -171,8 +173,13 @@ async function showStatus(ctx: CommandContext): Promise<void> {
   dim(io, '会话状态：全新纯会话态（每次启动自动重置，不读写本地配置与缓存）');
 }
 
-export async function handleSlashCommand(line: string, ctx: CommandContext): Promise<CommandResult> {
-  const [rawCommand, ...rest] = line.trim().split(/\s+/);
+export async function handleSlashCommand(
+  line: string,
+  ctx: CommandContext,
+  signal?: AbortSignal,
+): Promise<CommandResult> {
+  const trimmed = line.trim();
+  const [rawCommand, ...rest] = trimmed.split(/\s+/);
   const command = (rawCommand ?? '').toLowerCase();
   const arg = (rest[0] ?? '').toLowerCase();
 
@@ -259,8 +266,32 @@ export async function handleSlashCommand(line: string, ctx: CommandContext): Pro
       return { exit: false };
     }
 
-    default:
+    default: {
+      // Fall back to Chinese / natural-language slash directives (e.g. /汉译英, /英译汉, /中英互译, /再正式一点, /润色, /重译).
+      const body = trimmed.slice(1).trim();
+      const slashIntent = parseSlashIntent(body);
+      if (slashIntent) {
+        const turnCtx: TurnContext = ctx.turnCtx ?? {
+          io: ctx.io,
+          session: ctx.session,
+          service: {
+            translate: async () => {
+              throw new Error('当前上下文未绑定翻译服务');
+            },
+            review: async () => {
+              throw new Error('当前上下文未绑定翻译服务');
+            },
+            revise: async () => {
+              throw new Error('当前上下文未绑定翻译服务');
+            },
+          } as unknown as TurnContext['service'],
+          savePrefs: ctx.savePrefs ?? (async () => {}),
+        };
+        await executeSlashIntent(slashIntent, turnCtx, signal);
+        return { exit: false };
+      }
       warn(ctx.io, `未知命令 ${command}，输入 /help 查看可用命令。`);
       return { exit: false };
+    }
   }
 }

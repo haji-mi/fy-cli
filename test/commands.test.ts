@@ -181,4 +181,32 @@ describe('/to, /lang and /swap', () => {
     expect(session.prefs.targetLanguage).toBe('zh');
     expect(stderr.text()).toContain('英文 → 中文');
   });
+
+  it('handles Chinese natural-language slash commands like /汉译英, /英译汉, /中英互译, /反过来', async () => {
+    const { ctx, session, stderr } = makeContext();
+
+    await handleSlashCommand('/汉译英', ctx);
+    expect(session.prefs.sourceLanguage).toBe('zh');
+    expect(session.prefs.targetLanguage).toBe('en');
+    expect(session.prefs.autoPair).toBeNull();
+
+    await handleSlashCommand('/英译汉', ctx);
+    expect(session.prefs.sourceLanguage).toBe('en');
+    expect(session.prefs.targetLanguage).toBe('zh');
+
+    await handleSlashCommand('/反过来', ctx);
+    expect(session.prefs.sourceLanguage).toBe('zh');
+    expect(session.prefs.targetLanguage).toBe('en');
+
+    await handleSlashCommand('/中英互译', ctx);
+    expect(session.prefs.autoPair).toEqual(['zh', 'en']);
+
+    await handleSlashCommand('/日语', ctx);
+    expect(session.prefs.targetLanguage).toBe('ja');
+    expect(session.prefs.autoPair).toBeNull();
+
+    expect(stderr.text()).toContain('中文 → 英文');
+    expect(stderr.text()).toContain('英文 → 中文');
+    expect(stderr.text()).toContain('中英自动互译');
+  });
 });

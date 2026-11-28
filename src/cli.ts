@@ -293,7 +293,7 @@ async function runPrintMode(
       const intent = routeIntent(fileInstruction);
       if (intent.kind === 'translate') {
         throw new FyError('usage', '文件模式不接受额外的待翻译文本', {
-          hint: '请用 -t / -f / --preset 指定翻译要求，例如 fy -i doc.md -t ja。',
+          hint: '请用 -t / -f / --preset 或 /指令 指定翻译要求，例如 fy -i doc.md -t ja 或 fy -i doc.md /翻译成日语。',
         });
       }
       const applied = applySettingsIntent(prefs, fileInstruction);
@@ -540,7 +540,7 @@ export async function main(deps: CliDeps): Promise<number> {
           const intent = routeIntent(fileInstruction);
           if (intent.kind === 'translate') {
             throw new FyError('usage', '文件模式不接受额外的待翻译文本', {
-              hint: '请用 -t / -f / --preset 指定翻译要求。',
+              hint: '请用 -t / -f / --preset 或 /指令 指定翻译要求（例如 @doc.md /翻译成日语）。',
             });
           }
           const applied = applySettingsIntent(session.prefs, fileInstruction);

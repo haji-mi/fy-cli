@@ -1,15 +1,14 @@
 import { extractFileReferences, stripFileReferences, type FileReference } from './fileRef.js';
-import { mergeStyle, routeIntent } from './intent.js';
+import { mergeStyle, type Intent } from './intent.js';
 import { describeStyle, type Preferences } from './config.js';
 import {
   formatDirectionDescription,
   languageLabel,
   resolveAutoPairDirection,
-  scriptOf,
 } from './languages.js';
 import { Session, type Turn } from './session.js';
 import type { TranslationOutcome, TranslationService } from './translate.js';
-import { dim, emitTranslation, info, warn, type IO } from './ui.js';
+import { dim, emitTranslation, info, success, warn, type IO } from './ui.js';
 
 export interface TurnContext {
   io: IO;
@@ -49,7 +48,7 @@ export function swapSessionDirection(prefs: Preferences): { swapped: boolean; me
     const desc = formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair);
     return {
       swapped: false,
-      message: `当前已是${desc}，输入中文或英文会自动互译；如需锁定单向，请直接说「汉译英」或「英译汉」。`,
+      message: `当前已是${desc}，输入中文或英文会自动互译；如需锁定单向，请输入 /汉译英 或 /英译汉。`,
     };
   }
   if (prefs.sourceLanguage !== 'auto' && prefs.sourceLanguage !== prefs.targetLanguage) {
@@ -70,16 +69,6 @@ export function swapSessionDirection(prefs: Preferences): { swapped: boolean; me
     swapped: true,
     message: `已对调翻译方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`,
   };
-}
-
-function shouldAutoRetranslate(last: Turn, nextSource: string, nextTarget: string): boolean {
-  if (last.targetLanguage === nextTarget) return false;
-  if (nextSource === 'auto') return true;
-  const sourceScript = scriptOf(nextSource);
-  const targetScript = scriptOf(nextTarget);
-  if (!sourceScript || !targetScript || sourceScript === targetScript) return true;
-  const detected = resolveAutoPairDirection(last.source, [nextSource, nextTarget]);
-  return detected.sourceLanguage === nextSource;
 }
 
 function recordTurn(ctx: TurnContext, source: string, outcome: TranslationOutcome, targetLanguage: string): void {
@@ -106,17 +95,15 @@ async function retranslateLast(ctx: TurnContext, signal?: AbortSignal): Promise<
   await translateAndRecord(ctx, last.source, effective, signal);
 }
 
-export async function handleNaturalLanguage(line: string, ctx: TurnContext, signal?: AbortSignal): Promise<void> {
-  const fileRefs = extractFileReferences(line);
-  if (fileRefs.length > 0) {
-    if (!ctx.translateFile) {
-      throw new Error('当前会话未启用文件翻译');
-    }
-    await ctx.translateFile(fileRefs, stripFileReferences(line), signal);
-    return;
-  }
-
-  const intent = routeIntent(line);
+/**
+ * Executes an already-parsed slash directive inside an active REPL session.
+ * Direction switches update session state immediately without firing redundant API calls.
+ */
+export async function executeSlashIntent(
+  intent: Intent,
+  ctx: TurnContext,
+  signal?: AbortSignal,
+): Promise<void> {
   const prefs = ctx.session.prefs;
 
   switch (intent.kind) {
@@ -137,7 +124,7 @@ export async function handleNaturalLanguage(line: string, ctx: TurnContext, sign
       prefs.autoPair = [intent.pair[0].code, intent.pair[1].code];
       prefs.sourceLanguage = 'auto';
       prefs.targetLanguage = intent.pair[0].code;
-      info(
+      success(
         ctx.io,
         `已切换翻译方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}`,
       );
@@ -146,10 +133,8 @@ export async function handleNaturalLanguage(line: string, ctx: TurnContext, sign
 
     case 'swap_languages': {
       const result = swapSessionDirection(prefs);
-      info(ctx.io, result.message);
-      if (result.swapped && ctx.session.last && shouldAutoRetranslate(ctx.session.last, prefs.sourceLanguage, prefs.targetLanguage)) {
-        await retranslateLast(ctx, signal);
-      }
+      if (result.swapped) success(ctx.io, result.message);
+      else info(ctx.io, result.message);
       return;
     }
 
@@ -163,20 +148,14 @@ export async function handleNaturalLanguage(line: string, ctx: TurnContext, sign
       }
       if (intent.persist) {
         await ctx.savePrefs(prefs);
-        info(ctx.io, `已将当前会话默认目标语言设为${intent.language.label}（全新启动模式，仅本次会话生效）`);
+        success(ctx.io, `已将当前会话目标语言设为${intent.language.label}（全新启动模式，仅本次会话生效）`);
         return;
       }
-      if (intent.source) {
-        info(
-          ctx.io,
-          `已切换翻译方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`,
-        );
-      } else {
-        info(ctx.io, `本次会话目标语言：${intent.language.label}`);
-      }
-      if (ctx.session.last && shouldAutoRetranslate(ctx.session.last, prefs.sourceLanguage, prefs.targetLanguage)) {
-        await retranslateLast(ctx, signal);
-      }
+      success(
+        ctx.io,
+        `已切换翻译方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}`,
+      );
+      if (ctx.session.last) dim(ctx.io, '直接输入新文本即可翻译；如需按新方向重译上一段，请输入 /重译。');
       return;
     }
 
@@ -186,10 +165,10 @@ export async function handleNaturalLanguage(line: string, ctx: TurnContext, sign
       if (prefs.sourceLanguage !== 'auto' && prefs.sourceLanguage === prefs.targetLanguage) {
         prefs.targetLanguage = prefs.sourceLanguage === 'zh' ? 'en' : 'zh';
       }
-      info(ctx.io, `源语言：${languageLabel(prefs.sourceLanguage)}（当前方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}）`);
-      if (ctx.session.last && shouldAutoRetranslate(ctx.session.last, prefs.sourceLanguage, prefs.targetLanguage)) {
-        await retranslateLast(ctx, signal);
-      }
+      success(
+        ctx.io,
+        `源语言：${languageLabel(prefs.sourceLanguage)}（当前方向：${formatDirectionDescription(prefs.sourceLanguage, prefs.targetLanguage, null)}）`,
+      );
       return;
     }
 
@@ -204,8 +183,8 @@ export async function handleNaturalLanguage(line: string, ctx: TurnContext, sign
       if (!prefs.preserve.includes(intent.rule)) {
         prefs.preserve = [...prefs.preserve, intent.rule].slice(-12);
       }
-      info(ctx.io, `已添加保留规则：${intent.rule}`);
-      dim(ctx.io, '输入“重新翻译”可让规则作用于上一段原文。');
+      success(ctx.io, `已添加保留规则：${intent.rule}`);
+      dim(ctx.io, '输入 /重译 可让规则作用于上一段原文。');
       return;
     }
 
@@ -243,4 +222,29 @@ export async function handleNaturalLanguage(line: string, ctx: TurnContext, sign
       return;
     }
   }
+}
+
+/**
+ * Handles ordinary (non-slash) user input in REPL:
+ * - @file references trigger file translation.
+ * - Everything else is translated verbatim with zero heuristic hijacking.
+ */
+export async function handleNaturalLanguage(line: string, ctx: TurnContext, signal?: AbortSignal): Promise<void> {
+  const fileRefs = extractFileReferences(line);
+  if (fileRefs.length > 0) {
+    if (!ctx.translateFile) {
+      throw new Error('当前会话未启用文件翻译');
+    }
+    await ctx.translateFile(fileRefs, stripFileReferences(line), signal);
+    return;
+  }
+
+  const text = line.trim();
+  if (!text) {
+    info(ctx.io, '请输入要翻译的文本，或输入 /help 查看用法。');
+    return;
+  }
+
+  const effective = resolveEffectivePrefs(text, ctx.session.prefs);
+  await translateAndRecord(ctx, text, effective, signal);
 }
