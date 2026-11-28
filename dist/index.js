@@ -3,6 +3,9 @@
 // src/cli.ts
 import { Command, CommanderError } from "commander";
 
+// src/config.ts
+import { rm } from "fs/promises";
+
 // src/paths.ts
 import os from "os";
 import path from "path";
@@ -61,8 +64,8 @@ async function writeJsonAtomic(file, value) {
   }
 }
 async function rmQuiet(file) {
-  const { rm: rm3 } = await import("fs/promises");
-  await rm3(file, { force: true }).catch(() => {
+  const { rm: rm4 } = await import("fs/promises");
+  await rm4(file, { force: true }).catch(() => {
   });
 }
 
@@ -157,81 +160,38 @@ var DEFAULT_PREFERENCES = {
   presets: {},
   review: false
 };
-var MAX_EXTRA_RULES = 8;
-var MAX_PRESERVE_RULES = 12;
-function asString(value) {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-function normalizeLanguage(value, fallback) {
-  const raw = asString(value);
-  if (!raw) return fallback;
-  if (raw.toLowerCase() === "auto") return "auto";
-  return findLanguage(raw)?.code ?? fallback;
-}
-function normalizeStringList(value, limit) {
-  if (!Array.isArray(value)) return [];
-  const out = [];
-  for (const item of value) {
-    const text = asString(item);
-    if (text && !out.includes(text)) out.push(text);
-    if (out.length >= limit) break;
-  }
-  return out;
-}
-function normalizeStyle(raw) {
-  const styleRaw = raw ?? {};
-  const register = styleRaw.register;
-  const literalness = styleRaw.literalness;
-  return {
-    register: register === "formal" || register === "casual" ? register : "neutral",
-    literalness: literalness === "literal" || literalness === "free" ? literalness : "balanced",
-    extra: normalizeStringList(styleRaw.extra, MAX_EXTRA_RULES)
-  };
-}
-function normalizeStringMap(value, limit) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  const out = {};
-  for (const [key, item] of Object.entries(value)) {
-    const text = asString(item);
-    if (key.trim() && text) out[key.trim()] = text;
-    if (Object.keys(out).length >= limit) break;
-  }
-  return out;
-}
-function normalizePresets(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  const out = {};
-  for (const [name, style] of Object.entries(value)) {
-    if (name.trim()) out[name.trim()] = normalizeStyle(style);
-    if (Object.keys(out).length >= 20) break;
-  }
-  return out;
-}
-function normalizePreferences(raw) {
-  const source = raw ?? {};
-  return {
-    model: asString(source.model),
-    targetLanguage: normalizeLanguage(source.targetLanguage, DEFAULT_PREFERENCES.targetLanguage),
-    sourceLanguage: normalizeLanguage(source.sourceLanguage, "auto"),
-    style: normalizeStyle(source.style),
-    preserve: normalizeStringList(source.preserve, MAX_PRESERVE_RULES),
-    onboarded: source.onboarded === true,
-    glossary: normalizeStringMap(source.glossary, 500),
-    presets: normalizePresets(source.presets),
-    review: source.review === true
-  };
-}
 function resolveStylePreset(prefs, name) {
   const custom = prefs.presets?.[name];
   if (custom) return { ...custom, extra: [...custom.extra] };
   const builtin = STYLE_PRESETS[name];
   return builtin ? { ...builtin, extra: [...builtin.extra] } : null;
 }
-async function loadPreferences(file = configPath()) {
-  return normalizePreferences(await readJson(file));
+function createFreshPreferences() {
+  return {
+    model: null,
+    targetLanguage: DEFAULT_PREFERENCES.targetLanguage,
+    sourceLanguage: DEFAULT_PREFERENCES.sourceLanguage,
+    style: {
+      register: DEFAULT_STYLE.register,
+      literalness: DEFAULT_STYLE.literalness,
+      extra: [...DEFAULT_STYLE.extra]
+    },
+    preserve: [],
+    onboarded: false,
+    glossary: {},
+    presets: {},
+    review: false
+  };
 }
-async function savePreferences(prefs, file = configPath()) {
-  await writeJsonAtomic(file, normalizePreferences(prefs));
+async function clearPersistedState() {
+  await Promise.all([
+    rm(configPath(), { force: true }).catch(() => {
+    }),
+    rm(catalogCachePath(), { force: true }).catch(() => {
+    }),
+    rm(probeCachePath(), { force: true }).catch(() => {
+    })
+  ]);
 }
 function describeStyle(style) {
   const parts = [];
@@ -311,7 +271,7 @@ function hintForStatus(status) {
 
 // src/filePipeline.ts
 import { createHash } from "crypto";
-import { readFile as readFile2, rm, stat } from "fs/promises";
+import { readFile as readFile2, rm as rm2, stat } from "fs/promises";
 import path3 from "path";
 import { confirm } from "@inquirer/prompts";
 
@@ -536,6 +496,10 @@ function errorLine(io, text) {
 function heading(io, text) {
   io.stderr.write(`${paint(io, "bold", text)}
 `);
+}
+function clearScreen(io) {
+  if (!io.isTTY) return;
+  io.stderr.write(`${ESC}[2J${ESC}[3J${ESC}[H`);
 }
 function emitTranslation(io, text) {
   io.stdout.write(`${text}
@@ -766,7 +730,7 @@ async function translateFile(options) {
       reportPath = path3.resolve(options.reportPath);
       await writeJsonAtomic(reportPath, report);
     }
-    await rm(statePath, { force: true }).catch(() => {
+    await rm2(statePath, { force: true }).catch(() => {
     });
     return { inputPath, outputPath, report, reportPath };
   } finally {
@@ -944,7 +908,7 @@ function mergeStyle(current, patch) {
 }
 
 // src/models.ts
-import { rm as rm2 } from "fs/promises";
+import { rm as rm3 } from "fs/promises";
 
 // src/prompts.ts
 var SOURCE_OPEN = "<source_text>";
@@ -1197,6 +1161,8 @@ var TranslationService = class {
 
 // src/models.ts
 var CATALOG_TTL_MS = 24 * 60 * 60 * 1e3;
+var DEFAULT_PROBE_CONCURRENCY = 6;
+var DEFAULT_PROBE_TIMEOUT_MS = 1e4;
 var STATUS_LABELS = {
   verified: "\u5DF2\u9A8C\u8BC1",
   unverified: "\u672A\u9A8C\u8BC1",
@@ -1208,22 +1174,41 @@ var ModelCatalog = class {
   file;
   ttlMs;
   now;
+  persist;
+  memorySnapshot = null;
   constructor(client, options = {}) {
     this.client = client;
     this.file = options.file ?? catalogCachePath();
     this.ttlMs = options.ttlMs ?? CATALOG_TTL_MS;
     this.now = options.now ?? Date.now;
+    this.persist = options.persist ?? true;
   }
   async load(options = {}) {
+    if (!this.persist) {
+      if (this.memorySnapshot && !options.refresh) {
+        return {
+          models: [...this.memorySnapshot.models],
+          fetchedAt: this.memorySnapshot.fetchedAt,
+          fromCache: true,
+          stale: false
+        };
+      }
+      const models = await this.client.listModels(options.signal);
+      const fetchedAt = this.now();
+      this.memorySnapshot = { fetchedAt, models: [...models] };
+      return { models: [...models], fetchedAt, fromCache: false, stale: false };
+    }
     const cached = await readJson(this.file);
     const valid = cached && Array.isArray(cached.models) && typeof cached.fetchedAt === "number" ? cached : null;
     const fresh = valid !== null && this.now() - valid.fetchedAt < this.ttlMs;
     if (valid && fresh && !options.refresh) {
+      this.memorySnapshot = { fetchedAt: valid.fetchedAt, models: [...valid.models] };
       return { models: valid.models, fetchedAt: valid.fetchedAt, fromCache: true, stale: false };
     }
     try {
       const models = await this.client.listModels(options.signal);
       const fetchedAt = this.now();
+      this.memorySnapshot = { fetchedAt, models: [...models] };
       await writeJsonAtomic(this.file, { fetchedAt, models });
       return { models, fetchedAt, fromCache: false, stale: false };
     } catch (error) {
@@ -1233,11 +1218,31 @@ var ModelCatalog = class {
       throw error;
     }
   }
+  setModels(models, fetchedAt = this.now()) {
+    this.memorySnapshot = { fetchedAt, models: [...models] };
+  }
+  removeModel(modelId) {
+    if (!this.memorySnapshot) return;
+    this.memorySnapshot = {
+      fetchedAt: this.memorySnapshot.fetchedAt,
+      models: this.memorySnapshot.models.filter((model) => model.id !== modelId)
+    };
+  }
+  current() {
+    return this.memorySnapshot ? [...this.memorySnapshot.models] : [];
+  }
   async invalidate() {
-    await rm2(this.file, { force: true }).catch(() => {
-    });
+    this.memorySnapshot = null;
+    if (this.persist) {
+      await rm3(this.file, { force: true }).catch(() => {
+      });
+    }
   }
   async peek() {
+    if (this.memorySnapshot) {
+      return { fetchedAt: this.memorySnapshot.fetchedAt, count: this.memorySnapshot.models.length };
+    }
+    if (!this.persist) return null;
     const cached = await readJson(this.file);
     if (!cached || !Array.isArray(cached.models) || typeof cached.fetchedAt !== "number") return null;
     return { fetchedAt: cached.fetchedAt, count: cached.models.length };
@@ -1271,10 +1276,19 @@ function searchModels(models, query) {
 }
 var ProbeStore = class {
   file;
-  constructor(file = probeCachePath()) {
-    this.file = file;
+  persist;
+  memory = {};
+  constructor(fileOrOptions = {}) {
+    if (typeof fileOrOptions === "string") {
+      this.file = fileOrOptions;
+      this.persist = true;
+    } else {
+      this.file = fileOrOptions.file ?? probeCachePath();
+      this.persist = fileOrOptions.persist ?? true;
+    }
   }
   async all() {
+    if (!this.persist) return { ...this.memory };
     const raw = await readJson(this.file);
     if (!raw || typeof raw !== "object") return {};
     const out = {};
@@ -1289,14 +1303,44 @@ var ProbeStore = class {
     return (await this.all())[modelId] ?? null;
   }
   async set(modelId, record) {
+    if (!this.persist) {
+      this.memory[modelId] = record;
+      return;
+    }
     const all = await this.all();
     all[modelId] = record;
     await writeJsonAtomic(this.file, all);
+  }
+  async delete(modelId) {
+    if (!this.persist) {
+      delete this.memory[modelId];
+      return;
+    }
+    const all = await this.all();
+    delete all[modelId];
+    await writeJsonAtomic(this.file, all);
+  }
+  async replaceAll(records) {
+    if (!this.persist) {
+      this.memory = { ...records };
+      return;
+    }
+    await writeJsonAtomic(this.file, records);
+  }
+  async clear() {
+    this.memory = {};
+    if (this.persist) {
+      await rm3(this.file, { force: true }).catch(() => {
+      });
+    }
   }
 };
 async function probeModel(client, modelId, targetLanguage, options = {}) {
   const now = options.now ?? Date.now;
   const startedAt = now();
+  const timeoutMs = options.timeoutMs;
+  const timeoutSignal = timeoutMs !== void 0 && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : void 0;
+  const requestSignal = options.signal && timeoutSignal ? AbortSignal.any([options.signal, timeoutSignal]) : options.signal ?? timeoutSignal;
   try {
     const result = await client.chat(
       {
@@ -1307,29 +1351,48 @@ async function probeModel(client, modelId, targetLanguage, options = {}) {
         targetLanguage,
         tone: "neutral"
       },
-      options.signal
+      requestSignal
     );
-    const latencyMs = now() - startedAt;
+    const latencyMs = Math.max(0, now() - startedAt);
     const text = stripTranslationDecorations(result.text).text.trim();
     if (!text) {
-      return { status: "invalid", at: startedAt, latencyMs, detail: "\u63A2\u6D4B\u8FD4\u56DE\u7A7A\u6587\u672C" };
+      return { status: "invalid", at: startedAt, latencyMs, detail: "\u63A2\u6D4B\u8FD4\u56DE\u7A7A\u6587\u672C", errorCode: "empty_response" };
     }
     if (!probeOutputAcceptable(text, targetLanguage)) {
       return {
         status: "invalid",
         at: startedAt,
         latencyMs,
-        detail: `\u63A2\u6D4B\u8BD1\u6587\u672A\u9075\u5FAA\u76EE\u6807\u8BED\u8A00\uFF08\u671F\u671B ${probeSample(targetLanguage).expectedScript} \u6587\u5B57\uFF09`
+        detail: `\u63A2\u6D4B\u8BD1\u6587\u672A\u9075\u5FAA\u76EE\u6807\u8BED\u8A00\uFF08\u671F\u671B ${probeSample(targetLanguage).expectedScript} \u6587\u5B57\uFF09`,
+        errorCode: "model"
       };
     }
     if (result.finishReason === "length") {
-      return { status: "invalid", at: startedAt, latencyMs, detail: "\u63A2\u6D4B\u54CD\u5E94\u88AB\u622A\u65AD" };
+      return { status: "invalid", at: startedAt, latencyMs, detail: "\u63A2\u6D4B\u54CD\u5E94\u88AB\u622A\u65AD", errorCode: "model" };
     }
     return { status: "verified", at: startedAt, latencyMs };
   } catch (error) {
-    const latencyMs = now() - startedAt;
+    const latencyMs = Math.max(0, now() - startedAt);
+    if (options.signal?.aborted) {
+      throw isFyError(error) && error.code === "aborted" ? error : new FyError("aborted", "\u8BF7\u6C42\u5DF2\u53D6\u6D88", { cause: error });
+    }
+    if (timeoutSignal?.aborted) {
+      return {
+        status: "unavailable",
+        at: startedAt,
+        latencyMs,
+        detail: `\u8FDE\u901A\u6027\u6D4B\u8BD5\u8D85\u65F6\uFF08${Math.max(1, Math.round((timeoutMs ?? 0) / 1e3))}s\uFF09`,
+        errorCode: "timeout"
+      };
+    }
     if (!isFyError(error)) {
-      return { status: "unavailable", at: startedAt, latencyMs, detail: error instanceof Error ? error.message : String(error) };
+      return {
+        status: "unavailable",
+        at: startedAt,
+        latencyMs,
+        detail: error instanceof Error ? error.message : String(error),
+        errorCode: "network"
+      };
     }
     if (error.code === "aborted") throw error;
     const transient = error.code === "rate_limit" || error.code === "network" || error.code === "timeout" || (error.status ?? 0) >= 500;
@@ -1337,14 +1400,103 @@ async function probeModel(client, modelId, targetLanguage, options = {}) {
       status: transient ? "unavailable" : "invalid",
       at: startedAt,
       latencyMs,
-      detail: error.message
+      detail: error.message,
+      errorCode: error.code
     };
   }
+}
+async function discoverReachableModels(client, targetLanguage, options = {}) {
+  const now = options.now ?? Date.now;
+  const fetchedAt = now();
+  const baseModels = options.models ? [...options.models] : await client.listModels(options.signal);
+  const byId = /* @__PURE__ */ new Map();
+  for (const model of baseModels) {
+    const id = model.id.trim();
+    if (id && !byId.has(id)) {
+      byId.set(id, { id, ownedBy: model.ownedBy ?? null });
+    }
+  }
+  for (const extra of options.extraModels ?? []) {
+    const id = extra.trim();
+    if (id && !byId.has(id)) {
+      byId.set(id, { id, ownedBy: null });
+    }
+  }
+  const candidates = [...byId.values()];
+  if (candidates.length === 0) {
+    return { total: 0, reachable: [], unreachableCount: 0, records: {}, fetchedAt };
+  }
+  const concurrency = Math.max(1, Math.min(16, Math.floor(options.concurrency ?? DEFAULT_PROBE_CONCURRENCY)));
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const internalAbort = new AbortController();
+  const combinedSignal = options.signal ? AbortSignal.any([options.signal, internalAbort.signal]) : internalAbort.signal;
+  const records = {};
+  const reachable = [];
+  let completed = 0;
+  let nextIndex = 0;
+  let authError;
+  const worker = async () => {
+    while (true) {
+      if (options.signal?.aborted || internalAbort.signal.aborted) return;
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= candidates.length) return;
+      const candidate = candidates[index];
+      let record;
+      try {
+        record = await probeModel(client, candidate.id, targetLanguage, {
+          signal: combinedSignal,
+          timeoutMs,
+          now
+        });
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+        if (internalAbort.signal.aborted) return;
+        throw error;
+      }
+      if (internalAbort.signal.aborted && !options.signal?.aborted) return;
+      records[candidate.id] = record;
+      if (record.status === "verified") {
+        reachable.push({ model: candidate, record });
+      }
+      completed += 1;
+      options.onProgress?.({
+        completed,
+        total: candidates.length,
+        modelId: candidate.id,
+        record,
+        reachableCount: reachable.length
+      });
+      if (record.errorCode === "auth") {
+        authError = record.detail ?? "API Key \u9274\u6743\u5931\u8D25";
+        internalAbort.abort();
+        return;
+      }
+    }
+  };
+  const workerCount = Math.min(concurrency, candidates.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (options.signal?.aborted) {
+    throw new FyError("aborted", "\u5DF2\u53D6\u6D88\u6A21\u578B\u8FDE\u901A\u6027\u68C0\u6D4B");
+  }
+  reachable.sort((a, b) => {
+    const latencyA = a.record.latencyMs ?? Number.MAX_SAFE_INTEGER;
+    const latencyB = b.record.latencyMs ?? Number.MAX_SAFE_INTEGER;
+    return latencyA - latencyB || a.model.id.localeCompare(b.model.id);
+  });
+  return {
+    total: candidates.length,
+    reachable,
+    unreachableCount: candidates.length - reachable.length,
+    records,
+    fetchedAt,
+    authError
+  };
 }
 function assertModelSelected(model) {
   if (!model) {
     throw new FyError("config", "\u5C1A\u672A\u9009\u62E9\u6A21\u578B", {
-      hint: "\u8FD0\u884C fy \u8FDB\u5165\u4EA4\u4E92\u4F1A\u8BDD\u5B8C\u6210\u9996\u6B21\u914D\u7F6E\uFF0C\u6216\u7528 -m <\u6A21\u578BID> \u6307\u5B9A\u6A21\u578B\u3002"
+      hint: "\u76F4\u63A5\u8FD0\u884C fy \u8FDB\u5165\u4EA4\u4E92\u4F1A\u8BDD\u81EA\u52A8\u68C0\u6D4B\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u6216\u7528 -m <\u6A21\u578BID> \u6307\u5B9A\u6A21\u578B\u3002"
     });
   }
   return model;
@@ -1634,51 +1786,6 @@ var ProjectClient = class {
   }
 };
 
-// src/onboarding.ts
-import { select } from "@inquirer/prompts";
-async function defaultChooseTargetLanguage(current) {
-  return select({
-    message: "\u9ED8\u8BA4\u7FFB\u8BD1\u6210\u54EA\u79CD\u8BED\u8A00\uFF1F",
-    default: current,
-    pageSize: 12,
-    choices: LANGUAGES.map((lang) => ({ name: languagePromptName(lang.code), value: lang.code }))
-  });
-}
-async function ensureConfigured(deps) {
-  const prefs = deps.prefs;
-  if (prefs.onboarded && prefs.model) return prefs;
-  if (!deps.interactive) {
-    if (prefs.model) return prefs;
-    throw new FyError("config", "\u975E\u4EA4\u4E92\u73AF\u5883\u4E0B\u5C1A\u672A\u914D\u7F6E\u6A21\u578B", {
-      hint: "\u7528 -m <\u6A21\u578BID> \u6307\u5B9A\u6A21\u578B\uFF0C\u6216\u5148\u5728\u7EC8\u7AEF\u8FD0\u884C fy \u5B8C\u6210\u9996\u6B21\u914D\u7F6E\u3002"
-    });
-  }
-  heading(deps.io, "fy \xB7 \u9996\u6B21\u914D\u7F6E");
-  dim(deps.io, "\u539F\u6587\u4F1A\u53D1\u9001\u5230 NVIDIA \u63A5\u53E3\u7528\u4E8E\u7FFB\u8BD1\uFF1BAPI Key \u53EA\u4ECE\u73AF\u5883\u53D8\u91CF\u8BFB\u53D6\uFF0C\u4E0D\u4F1A\u5199\u5165\u914D\u7F6E\u6587\u4EF6\u3002");
-  if (!prefs.model) {
-    const selected = await deps.selectModel();
-    if (!selected) {
-      throw new FyError("config", "\u672A\u5B8C\u6210\u6A21\u578B\u9009\u62E9", {
-        hint: "\u91CD\u65B0\u8FD0\u884C fy \u5B8C\u6210\u914D\u7F6E\uFF0C\u6216\u7528 -m <\u6A21\u578BID> \u6307\u5B9A\u6A21\u578B\u3002"
-      });
-    }
-    prefs.model = selected;
-  }
-  const choose = deps.chooseTargetLanguage ?? defaultChooseTargetLanguage;
-  let target = prefs.targetLanguage;
-  try {
-    target = await choose(prefs.targetLanguage);
-  } catch {
-    dim(deps.io, "\u5DF2\u4FDD\u7559\u5F53\u524D\u9ED8\u8BA4\u76EE\u6807\u8BED\u8A00\u3002");
-  }
-  prefs.targetLanguage = target;
-  prefs.onboarded = true;
-  await deps.savePrefs(prefs);
-  success(deps.io, `\u914D\u7F6E\u5B8C\u6210\uFF1A${prefs.model} \xB7 \u9ED8\u8BA4\u7FFB\u8BD1\u6210${languagePromptName(prefs.targetLanguage)}`);
-  info(deps.io, "");
-  return prefs;
-}
-
 // src/report.ts
 function reportError(io, error, secrets = []) {
   const fy = isFyError(error) ? error : null;
@@ -1704,21 +1811,21 @@ var HELP_LINES = [
   "  \u6DA6\u8272\u4E00\u4E0B / \u6362\u4E2A\u8BF4\u6CD5          \u57FA\u4E8E\u4E0A\u4E00\u7248\u8BD1\u6587\u4FEE\u6539",
   "  \u91CD\u65B0\u7FFB\u8BD1 / \u91CD\u65B0\u7FFB\u8BD1\u6210\u82F1\u6587     \u91CD\u8BD1\u4E0A\u4E00\u6BB5\u539F\u6587",
   "  \u4FDD\u7559\u4EE3\u7801\u548C\u53D8\u91CF\u540D\u4E0D\u7FFB\u8BD1        \u6DFB\u52A0\u4FDD\u7559\u89C4\u5219",
-  "  \u4EE5\u540E\u9ED8\u8BA4\u7FFB\u8BD1\u6210\u82F1\u6587           \u4FEE\u6539\u9ED8\u8BA4\u76EE\u6807\u8BED\u8A00\uFF08\u6301\u4E45\u4FDD\u5B58\uFF09",
+  "  \u4EE5\u540E\u9ED8\u8BA4\u7FFB\u8BD1\u6210\u82F1\u6587           \u66F4\u65B0\u5F53\u524D\u4F1A\u8BDD\u9ED8\u8BA4\u76EE\u6807\u8BED\u8A00\uFF08\u5168\u65B0\u542F\u52A8\u6A21\u5F0F\u4E0B\u4EC5\u672C\u6B21\u751F\u6548\uFF09",
   "",
   "\u659C\u6760\u547D\u4EE4\uFF08\u4E0D\u6D88\u8017\u7FFB\u8BD1\u8BF7\u6C42\uFF09\uFF1A",
-  "  /model            \u641C\u7D22\u3001\u9009\u62E9\u5E76\u6D4B\u8BD5\u6A21\u578B",
-  "  /model refresh    \u5F3A\u5236\u5237\u65B0\u6A21\u578B\u76EE\u5F55\u540E\u9009\u62E9",
-  "  /model test       \u91CD\u65B0\u6D4B\u8BD5\u5F53\u524D\u6A21\u578B",
+  "  /model            \u4ECE\u672C\u6B21\u53EF\u8FDE\u901A\u6A21\u578B\u4E2D\u641C\u7D22\u5E76\u5207\u6362",
+  "  /model refresh    \u91CD\u65B0\u62C9\u53D6\u5E76\u6D4B\u8BD5\u6A21\u578B\u8FDE\u901A\u6027\uFF08\u4EC5\u4FDD\u7559\u53EF\u8FDE\u901A\u6A21\u578B\uFF09",
+  "  /model test       \u91CD\u65B0\u6D4B\u8BD5\u5F53\u524D\u6A21\u578B\u8FDE\u901A\u6027",
   "  /preset           \u5217\u51FA\u6587\u4F53\u9884\u8BBE",
   "  /preset <\u540D\u79F0>    \u5E94\u7528\u6587\u4F53\u9884\u8BBE",
-  "  /preset save <\u540D\u79F0> \u5C06\u5F53\u524D\u6587\u4F53\u4FDD\u5B58\u4E3A\u81EA\u5B9A\u4E49\u9884\u8BBE",
-  "  /status           \u67E5\u770B\u6A21\u578B\u3001\u8BED\u8A00\u3001\u6587\u4F53\u4E0E\u8FDE\u63A5\u72B6\u6001",
+  "  /preset save <\u540D\u79F0> \u5C06\u5F53\u524D\u6587\u4F53\u4FDD\u5B58\u4E3A\u672C\u6B21\u4F1A\u8BDD\u9884\u8BBE",
+  "  /status           \u67E5\u770B\u6A21\u578B\u3001\u8BED\u8A00\u3001\u6587\u4F53\u4E0E\u53EF\u8FDE\u901A\u6A21\u578B\u72B6\u6001",
   "  /clear            \u6E05\u7A7A\u5F53\u524D\u4F1A\u8BDD\u4E0A\u4E0B\u6587",
   "  /help             \u663E\u793A\u672C\u5E2E\u52A9",
   "  /exit             \u9000\u51FA\uFF08Ctrl+D \u540C\u6837\u9000\u51FA\uFF09",
   "",
-  "\u9690\u79C1\uFF1A\u539F\u6587\u4F1A\u53D1\u9001\u5230\u7FFB\u8BD1\u670D\u52A1\uFF1B\u672C\u5730\u4E0D\u4FDD\u5B58\u7FFB\u8BD1\u6B63\u6587\uFF0C\u4E2A\u4EBA API Key \u4EC5\u4ECE\u73AF\u5883\u53D8\u91CF\u8BFB\u53D6\u3002"
+  "\u9690\u79C1\u4E0E\u72B6\u6001\uFF1A\u6BCF\u6B21\u7EC8\u7AEF\u542F\u52A8\u5747\u4E3A\u5168\u65B0\u72B6\u6001\uFF0C\u4E0D\u8BFB\u5199\u672C\u5730\u914D\u7F6E\u4E0E\u6A21\u578B\u7F13\u5B58\uFF1B\u539F\u6587\u4F1A\u53D1\u9001\u5230\u7FFB\u8BD1\u670D\u52A1\uFF0C\u4E2A\u4EBA API Key \u4EC5\u4ECE\u73AF\u5883\u53D8\u91CF\u8BFB\u53D6\u3002"
 ];
 async function showStatus(ctx) {
   const { session, io } = ctx;
@@ -1734,8 +1841,8 @@ async function showStatus(ctx) {
   info(io, `\u4FDD\u7559\u89C4\u5219\uFF1A${prefs.preserve.length === 0 ? "\u65E0" : prefs.preserve.join("\uFF1B")}`);
   info(io, `\u4F1A\u8BDD\u4E0A\u4E0B\u6587\uFF1A${session.turns.length} \u8F6E\uFF08/clear \u53EF\u6E05\u7A7A\uFF09`);
   info(io, `API\uFF1A${ctx.apiMode === "project" ? "\u9879\u76EE\u5728\u7EBF\u7FFB\u8BD1\u670D\u52A1\uFF08\u5BC6\u94A5\u7531\u670D\u52A1\u7AEF\u7BA1\u7406\uFF09" : ctx.apiKeyPresent ? "NVIDIA API\uFF08NVIDIA_API_KEY\uFF09" : "\u672A\u914D\u7F6E"}`);
-  info(io, `\u6A21\u578B\u76EE\u5F55\u7F13\u5B58\uFF1A${cached ? `${cached.count} \u4E2A\u6A21\u578B \xB7 ${new Date(cached.fetchedAt).toLocaleString()}` : "\u65E0\u7F13\u5B58"}`);
-  dim(io, `\u914D\u7F6E\u6587\u4EF6\uFF1A${configPath()}`);
+  info(io, `\u672C\u6B21\u53EF\u8FDE\u901A\u6A21\u578B\uFF1A${cached ? `${cached.count} \u4E2A\u6A21\u578B \xB7 ${new Date(cached.fetchedAt).toLocaleString()}` : "\u672A\u68C0\u6D4B"}`);
+  dim(io, "\u4F1A\u8BDD\u72B6\u6001\uFF1A\u5168\u65B0\u7EAF\u4F1A\u8BDD\u6001\uFF08\u6BCF\u6B21\u542F\u52A8\u81EA\u52A8\u91CD\u7F6E\uFF0C\u4E0D\u8BFB\u5199\u672C\u5730\u914D\u7F6E\u4E0E\u7F13\u5B58\uFF09");
 }
 async function handleSlashCommand(line, ctx) {
   const [command, ...rest] = line.trim().split(/\s+/);
@@ -1776,7 +1883,7 @@ async function handleSlashCommand(line, ctx) {
           [name]: { ...ctx.session.prefs.style, extra: [...ctx.session.prefs.style.extra] }
         };
         if (ctx.savePrefs) await ctx.savePrefs(ctx.session.prefs);
-        success(ctx.io, `\u5DF2\u4FDD\u5B58\u6587\u4F53\u9884\u8BBE\uFF1A${name}`);
+        success(ctx.io, `\u5DF2\u4FDD\u5B58\u6587\u4F53\u9884\u8BBE\uFF1A${name}\uFF08\u4EC5\u672C\u6B21\u4F1A\u8BDD\u751F\u6548\uFF09`);
         return { exit: false };
       }
       const style = resolveStylePreset(ctx.session.prefs, action);
@@ -1852,7 +1959,7 @@ async function handleNaturalLanguage(line, ctx, signal) {
       if (intent.source) prefs.sourceLanguage = intent.source.code;
       if (intent.persist) {
         await ctx.savePrefs(prefs);
-        info(ctx.io, `\u5DF2\u5C06\u9ED8\u8BA4\u76EE\u6807\u8BED\u8A00\u8BBE\u4E3A${intent.language.label}\uFF08\u540E\u7EED\u4F1A\u8BDD\u751F\u6548\uFF09`);
+        info(ctx.io, `\u5DF2\u5C06\u5F53\u524D\u4F1A\u8BDD\u9ED8\u8BA4\u76EE\u6807\u8BED\u8A00\u8BBE\u4E3A${intent.language.label}\uFF08\u5168\u65B0\u542F\u52A8\u6A21\u5F0F\uFF0C\u4EC5\u672C\u6B21\u4F1A\u8BDD\u751F\u6548\uFF09`);
         return;
       }
       info(ctx.io, `\u672C\u6B21\u4F1A\u8BDD\u76EE\u6807\u8BED\u8A00\uFF1A${intent.language.label}`);
@@ -1920,9 +2027,19 @@ async function runRepl(deps) {
     savePrefs: deps.savePrefs,
     translateFile: deps.translateFile
   };
+  const currentModel = deps.session.prefs.model;
+  const [probeRecord, catalogInfo] = await Promise.all([
+    currentModel ? deps.commands.probes.get(currentModel) : Promise.resolve(null),
+    deps.commands.catalog.peek()
+  ]);
+  const latencyText = probeRecord?.latencyMs !== void 0 ? `\uFF08${probeRecord.latencyMs}ms\uFF09` : "";
+  const poolText = catalogInfo ? ` \xB7 \u53EF\u7528\u6A21\u578B ${catalogInfo.count} \u4E2A` : "";
   heading(io, "fy \xB7 NVIDIA AI \u7FFB\u8BD1");
-  info(io, `\u6A21\u578B\uFF1A${deps.session.prefs.model ?? "\u672A\u9009\u62E9"} \xB7 \u9ED8\u8BA4\u7FFB\u8BD1\u6210${languageLabel(deps.session.prefs.targetLanguage)}`);
-  dim(io, "\u8F93\u5165 /help \u67E5\u770B\u5E2E\u52A9\uFF0C/exit \u9000\u51FA");
+  info(
+    io,
+    `\u6A21\u578B\uFF1A${currentModel ?? "\u672A\u9009\u62E9"}${latencyText}${poolText} \xB7 \u9ED8\u8BA4\u7FFB\u8BD1\u6210${languageLabel(deps.session.prefs.targetLanguage)}`
+  );
+  dim(io, "\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u8F93\u5165 /help \u67E5\u770B\u5E2E\u52A9\uFF0C/model \u5207\u6362\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C/exit \u9000\u51FA");
   info(io, "");
   const rl = readline.createInterface({
     input,
@@ -1995,6 +2112,16 @@ async function runRepl(deps) {
       timer = setTimeout(flush, pasteWindow);
     }
     rl.on("line", (line) => {
+      if (line.trim().startsWith("/")) {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (buffer.length > 0) flush();
+        buffer.push(line);
+        flush();
+        return;
+      }
       buffer.push(line);
       scheduleFlush();
     });
@@ -2014,11 +2141,71 @@ async function runRepl(deps) {
 }
 
 // src/selector.ts
-import { confirm as confirm2, search } from "@inquirer/prompts";
+import { search } from "@inquirer/prompts";
 function describeRecord(record) {
   if (!record) return STATUS_LABELS.unverified;
   const latency = record.latencyMs !== void 0 ? ` \xB7 ${record.latencyMs}ms` : "";
   return `${STATUS_LABELS[record.status]}${latency}`;
+}
+function sortByLatency(models, records) {
+  return [...models].sort((a, b) => {
+    const latencyA = records[a.id]?.latencyMs ?? Number.MAX_SAFE_INTEGER;
+    const latencyB = records[b.id]?.latencyMs ?? Number.MAX_SAFE_INTEGER;
+    return latencyA - latencyB || a.id.localeCompare(b.id);
+  });
+}
+async function probeAndFilterModels(deps, options = {}) {
+  const client = deps.probeClient ?? deps.client;
+  const silent = options.silent ?? false;
+  if (!silent) dim(deps.io, "\u6B63\u5728\u62C9\u53D6\u5E76\u68C0\u6D4B\u6A21\u578B\u8FDE\u901A\u6027\u2026");
+  let wroteInlineProgress = false;
+  const clearInlineProgress = () => {
+    if (!wroteInlineProgress) return;
+    deps.io.stderr.write("\r\x1B[K");
+    wroteInlineProgress = false;
+  };
+  let result;
+  try {
+    result = await discoverReachableModels(client, deps.prefs.targetLanguage, {
+      concurrency: deps.probeConcurrency,
+      timeoutMs: deps.probeTimeoutMs,
+      signal: options.signal,
+      extraModels: options.extraModels,
+      onProgress: (progress) => {
+        if (silent || !deps.io.isTTY || progress.total <= 1) return;
+        deps.io.stderr.write(
+          `\r\x1B[K${paint(deps.io, "dim", `\u68C0\u6D4B\u6A21\u578B\u8FDE\u901A\u6027\uFF1A${progress.completed}/${progress.total}\uFF08\u5DF2\u8FDE\u901A ${progress.reachableCount}\uFF09`)}`
+        );
+        wroteInlineProgress = true;
+      }
+    });
+  } finally {
+    clearInlineProgress();
+  }
+  const reachableModels = result.reachable.map((entry) => entry.model);
+  const reachableRecords = {};
+  for (const entry of result.reachable) {
+    reachableRecords[entry.model.id] = entry.record;
+  }
+  deps.catalog.setModels(reachableModels, result.fetchedAt);
+  await deps.probes.replaceAll(reachableRecords);
+  if (!silent) {
+    if (result.reachable.length > 0) {
+      if (result.total === 1) {
+        const only = result.reachable[0];
+        const latency = only?.record.latencyMs !== void 0 ? `\uFF08${only.record.latencyMs}ms\uFF09` : "";
+        success(deps.io, `\u6A21\u578B\u8FDE\u901A\u6027\u6B63\u5E38\uFF1A${only?.model.id ?? ""}${latency}`);
+      } else {
+        success(
+          deps.io,
+          `\u8FDE\u901A\u6027\u68C0\u6D4B\u5B8C\u6210\uFF1A\u5171 ${result.total} \u4E2A\u6A21\u578B\uFF0C\u4FDD\u7559 ${result.reachable.length} \u4E2A\u53EF\u8FDE\u901A\u6A21\u578B`
+        );
+      }
+    } else {
+      warn(deps.io, `\u8FDE\u901A\u6027\u68C0\u6D4B\u5B8C\u6210\uFF1A\u5171 ${result.total} \u4E2A\u6A21\u578B\uFF0C0 \u4E2A\u53EF\u8FDE\u901A`);
+    }
+  }
+  return result;
 }
 async function selectModel(deps, options = {}) {
   if (!deps.interactive) {
@@ -2026,46 +2213,46 @@ async function selectModel(deps, options = {}) {
       hint: "\u7528 -m <\u6A21\u578BID> \u6307\u5B9A\u6A21\u578B\uFF0C\u6216\u5728\u7EC8\u7AEF\u91CC\u76F4\u63A5\u8FD0\u884C fy\u3002"
     });
   }
-  dim(deps.io, options.refresh ? "\u6B63\u5728\u5237\u65B0\u6A21\u578B\u76EE\u5F55\u2026" : "\u6B63\u5728\u83B7\u53D6\u6A21\u578B\u76EE\u5F55\u2026");
-  const snapshot = await deps.catalog.load({ refresh: options.refresh, signal: options.signal });
-  if (snapshot.stale) warn(deps.io, "\u6A21\u578B\u76EE\u5F55\u5237\u65B0\u5931\u8D25\uFF0C\u6B63\u5728\u4F7F\u7528\u672C\u5730\u7F13\u5B58\uFF08\u53EF\u80FD\u5DF2\u8FC7\u671F\uFF09\u3002");
-  if (snapshot.models.length === 0) {
-    throw new FyError("model", "\u6A21\u578B\u76EE\u5F55\u4E3A\u7A7A", { hint: "\u786E\u8BA4\u8D26\u53F7\u53EF\u8BBF\u95EE NVIDIA Build\uFF0C\u6216\u7A0D\u540E\u91CD\u8BD5\u3002" });
+  if (options.refresh || deps.catalog.current().length === 0) {
+    await probeAndFilterModels(deps, { signal: options.signal });
   }
-  dim(deps.io, `\u5171 ${snapshot.models.length} \u4E2A\u6A21\u578B \xB7 \u7F13\u5B58 ${Math.round((Date.now() - snapshot.fetchedAt) / 6e4)} \u5206\u949F\u524D`);
-  const records = await deps.probes.all();
-  let selected;
-  try {
-    selected = await search({
-      message: "\u641C\u7D22\u6A21\u578B\uFF08\u53EF\u8F93\u5165\u6A21\u578B ID \u6216\u63D0\u4F9B\u65B9\uFF09",
-      pageSize: 15,
-      source: (term) => searchModels(snapshot.models, term ?? "").slice(0, 200).map((model) => ({
-        name: model.id,
-        value: model.id,
-        description: `${model.ownedBy ?? "unknown"} \xB7 ${describeRecord(records[model.id])}`
-      }))
+  const models = deps.catalog.current();
+  if (models.length === 0) {
+    throw new FyError("model", "\u5F53\u524D\u6CA1\u6709\u53EF\u8FDE\u901A\u7684\u6A21\u578B", {
+      hint: "\u8FD0\u884C /model refresh \u91CD\u65B0\u68C0\u6D4B\u6A21\u578B\u8FDE\u901A\u6027\uFF0C\u6216\u68C0\u67E5\u7F51\u7EDC\u4E0E\u5BC6\u94A5\u914D\u7F6E\u3002"
     });
-  } catch {
-    return null;
   }
-  info(deps.io, `\u6B63\u5728\u6D4B\u8BD5 ${selected} \u2026`);
-  const record = await probeModel(deps.client, selected, deps.prefs.targetLanguage, { signal: options.signal });
-  await deps.probes.set(selected, record);
-  if (record.status === "verified") {
-    success(deps.io, `${selected} \u5DF2\u9A8C\u8BC1\u53EF\u7528\uFF08${record.latencyMs}ms\uFF09`);
+  const records = await deps.probes.all();
+  const ordered = sortByLatency(models, records);
+  dim(deps.io, `\u5F53\u524D\u4F1A\u8BDD\u4FDD\u7559 ${ordered.length} \u4E2A\u53EF\u8FDE\u901A\u6A21\u578B\uFF08\u6309\u5EF6\u8FDF\u4ECE\u4F4E\u5230\u9AD8\u6392\u5E8F\uFF09`);
+  let selected;
+  if (deps.promptSearch) {
+    selected = await deps.promptSearch(ordered, records);
   } else {
-    warn(deps.io, `${selected} ${STATUS_LABELS[record.status]}${record.detail ? `\uFF1A${record.detail}` : ""}`);
-    let keep = false;
     try {
-      keep = await confirm2({ message: "\u4ECD\u8981\u4F7F\u7528\u8BE5\u6A21\u578B\u5417\uFF1F", default: false });
+      selected = await search({
+        message: "\u9009\u62E9\u672C\u6B21\u4F1A\u8BDD\u53EF\u8FDE\u901A\u6A21\u578B\uFF08\u53EF\u8F93\u5165\u6A21\u578B ID \u6216\u63D0\u4F9B\u65B9\u7B5B\u9009\uFF09",
+        pageSize: 15,
+        source: (term) => {
+          const filtered = term && term.trim() ? searchModels(ordered, term) : ordered;
+          return filtered.slice(0, 200).map((model) => ({
+            name: model.id,
+            value: model.id,
+            description: `${model.ownedBy ?? "unknown"} \xB7 ${describeRecord(records[model.id])}`
+          }));
+        }
+      });
     } catch {
       return null;
     }
-    if (!keep) return null;
   }
+  if (!selected) return null;
   deps.prefs.model = selected;
   await deps.savePrefs(deps.prefs);
-  dim(deps.io, paint(deps.io, "dim", "\u63A2\u6D4B\u901A\u8FC7\u53EA\u4EE3\u8868\u57FA\u672C\u53EF\u7528\uFF0C\u4E0D\u4EE3\u8868\u7FFB\u8BD1\u8D28\u91CF\u6392\u540D\u3002"));
+  const record = records[selected];
+  const latency = record?.latencyMs !== void 0 ? `\uFF08${record.latencyMs}ms\uFF09` : "";
+  success(deps.io, `\u5DF2\u5207\u6362\u6A21\u578B\uFF1A${selected}${latency}`);
+  dim(deps.io, paint(deps.io, "dim", "\u5217\u8868\u4E2D\u4EC5\u5305\u542B\u672C\u6B21\u542F\u52A8/\u5237\u65B0\u65F6\u9A8C\u8BC1\u53EF\u8FDE\u901A\u7684\u6A21\u578B\u3002"));
   return selected;
 }
 async function retestCurrentModel(deps, signal) {
@@ -2075,10 +2262,30 @@ async function retestCurrentModel(deps, signal) {
     return null;
   }
   info(deps.io, `\u6B63\u5728\u6D4B\u8BD5 ${model} \u2026`);
-  const record = await probeModel(deps.client, model, deps.prefs.targetLanguage, { signal });
-  await deps.probes.set(model, record);
-  if (record.status === "verified") success(deps.io, `${model} \u5DF2\u9A8C\u8BC1\u53EF\u7528\uFF08${record.latencyMs}ms\uFF09`);
-  else warn(deps.io, `${model} ${STATUS_LABELS[record.status]}${record.detail ? `\uFF1A${record.detail}` : ""}`);
+  const record = await probeModel(deps.probeClient ?? deps.client, model, deps.prefs.targetLanguage, {
+    signal,
+    timeoutMs: deps.probeTimeoutMs
+  });
+  if (record.status === "verified") {
+    await deps.probes.set(model, record);
+    if (!deps.catalog.current().some((entry) => entry.id === model)) {
+      deps.catalog.setModels([...deps.catalog.current(), { id: model, ownedBy: null }]);
+    }
+    success(deps.io, `${model} \u8FDE\u901A\u6B63\u5E38\uFF08${record.latencyMs}ms\uFF09`);
+    return record;
+  }
+  deps.catalog.removeModel(model);
+  await deps.probes.delete(model);
+  warn(
+    deps.io,
+    `${model} ${STATUS_LABELS[record.status]}${record.detail ? `\uFF1A${record.detail}` : ""}\uFF0C\u5DF2\u4ECE\u672C\u6B21\u53EF\u8FDE\u901A\u5217\u8868\u79FB\u9664\u3002`
+  );
+  const remaining = deps.catalog.current().length;
+  if (remaining > 0) {
+    dim(deps.io, `\u672C\u6B21\u4F1A\u8BDD\u8FD8\u5269 ${remaining} \u4E2A\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u53EF\u8FD0\u884C /model \u5207\u6362\u3002`);
+  } else {
+    dim(deps.io, "\u5F53\u524D\u5DF2\u65E0\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u53EF\u8FD0\u884C /model refresh \u91CD\u65B0\u68C0\u6D4B\u3002");
+  }
   return record;
 }
 
@@ -2131,6 +2338,20 @@ function parseTimeout(value) {
   }
   return Math.floor(parsed);
 }
+function parseProbeTimeout(value, requestTimeoutMs) {
+  if (!value) return Math.min(DEFAULT_PROBE_TIMEOUT_MS, requestTimeoutMs);
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 500) {
+    return Math.min(DEFAULT_PROBE_TIMEOUT_MS, requestTimeoutMs);
+  }
+  return Math.min(Math.floor(parsed), requestTimeoutMs);
+}
+function parseProbeConcurrency(value) {
+  if (!value) return DEFAULT_PROBE_CONCURRENCY;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 16) return DEFAULT_PROBE_CONCURRENCY;
+  return parsed;
+}
 function parsePositiveInt(value, fallback, min, max, flag) {
   if (!value) return fallback;
   const parsed = Number(value);
@@ -2141,7 +2362,7 @@ function parsePositiveInt(value, fallback, min, max, flag) {
 }
 function buildProgram(io) {
   const program = new Command();
-  program.name("fy").description("\u4F1A\u8BDD\u5F0F AI \u7FFB\u8BD1\u5DE5\u5177\uFF08NVIDIA Build / NIM\uFF09").version(VERSION, "-V, --version", "\u663E\u793A\u7248\u672C\u53F7").argument("[instruction...]", "\u9996\u6761\u6307\u4EE4\u6216\u5F85\u7FFB\u8BD1\u6587\u672C").option("-p, --print", "\u975E\u4EA4\u4E92\u6A21\u5F0F\uFF1A\u8F93\u51FA\u8BD1\u6587\u540E\u9000\u51FA\uFF0C\u9002\u5408\u811A\u672C\u4E0E\u7BA1\u9053").option("-t, --to <language>", "\u76EE\u6807\u8BED\u8A00\uFF08\u540D\u79F0\u6216\u4EE3\u7801\uFF0C\u5982 \u65E5\u8BED / ja\uFF09").option("-f, --from <language>", "\u6E90\u8BED\u8A00\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF0C\u53EF\u7528 auto\uFF09").option("-m, --model <id>", "\u6307\u5B9A\u6A21\u578B ID").option("--base-url <url>", "API \u57FA\u5730\u5740\uFF08\u9ED8\u8BA4\u4F7F\u7528\u9879\u76EE\u5728\u7EBF API\uFF09").option("--timeout <ms>", "\u5355\u6B21\u8BF7\u6C42\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 120000\uFF09").option("--refresh-models", "\u5F3A\u5236\u5237\u65B0\u6A21\u578B\u76EE\u5F55\u7F13\u5B58").option("-i, --input <file>", "\u8F93\u5165\u6587\u4EF6\uFF08\u4E5F\u53EF\u7528 @\u6587\u4EF6\u8DEF\u5F84\uFF09").option("-o, --output <file>", "\u8F93\u51FA\u6587\u4EF6\uFF08\u9ED8\u8BA4\u53E6\u5B58\u4E3A <\u539F\u540D>.<\u76EE\u6807\u8BED\u8A00><\u6269\u5C55\u540D>\uFF09").option("--glossary <file>", "\u672F\u8BED\u8868 JSON \u6587\u4EF6").option("--preset <name>", "\u6587\u4F53\u9884\u8BBE\uFF1Aformal / casual / literal / natural / concise \u6216\u81EA\u5B9A\u4E49\u9884\u8BBE").option("--concurrency <n>", "\u6587\u4EF6\u7FFB\u8BD1\u5E76\u53D1\u6570\uFF0C1\u20138\uFF08\u9ED8\u8BA4 3\uFF09").option("--chunk-chars <n>", "\u957F\u6587\u672C\u5206\u7247\u5B57\u7B26\u9884\u7B97\uFF08\u9ED8\u8BA4 4000\uFF09").option("--resume", "\u4ECE\u8F93\u51FA\u6587\u4EF6\u65C1\u7684\u68C0\u67E5\u70B9\u65AD\u70B9\u7EED\u8DD1").option("--review", "\u7FFB\u8BD1\u5B8C\u6210\u540E\u8FDB\u884C\u53EF\u9009\u4E8C\u6B21\u5BA1\u6821").option("--report <file>", "\u5C06\u8D28\u91CF\u62A5\u544A\u5199\u5165 JSON \u6587\u4EF6").option("--overwrite", "\u660E\u786E\u786E\u8BA4\u8986\u76D6\u5DF2\u5B58\u5728\u7684\u8F93\u51FA\u6587\u4EF6").helpOption("-h, --help", "\u663E\u793A\u5E2E\u52A9").allowExcessArguments(false).exitOverride();
+  program.name("fy").description("\u4F1A\u8BDD\u5F0F AI \u7FFB\u8BD1\u5DE5\u5177\uFF08NVIDIA Build / NIM\uFF09").version(VERSION, "-V, --version", "\u663E\u793A\u7248\u672C\u53F7").argument("[instruction...]", "\u9996\u6761\u6307\u4EE4\u6216\u5F85\u7FFB\u8BD1\u6587\u672C").option("-p, --print", "\u975E\u4EA4\u4E92\u6A21\u5F0F\uFF1A\u8F93\u51FA\u8BD1\u6587\u540E\u9000\u51FA\uFF0C\u9002\u5408\u811A\u672C\u4E0E\u7BA1\u9053").option("-t, --to <language>", "\u76EE\u6807\u8BED\u8A00\uFF08\u540D\u79F0\u6216\u4EE3\u7801\uFF0C\u5982 \u65E5\u8BED / ja\uFF09").option("-f, --from <language>", "\u6E90\u8BED\u8A00\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF0C\u53EF\u7528 auto\uFF09").option("-m, --model <id>", "\u6307\u5B9A\u6A21\u578B ID").option("--base-url <url>", "API \u57FA\u5730\u5740\uFF08\u9ED8\u8BA4\u4F7F\u7528\u9879\u76EE\u5728\u7EBF API\uFF09").option("--timeout <ms>", "\u5355\u6B21\u8BF7\u6C42\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 120000\uFF09").option("--refresh-models", "\u517C\u5BB9\u9009\u9879\uFF08\u4EA4\u4E92\u542F\u52A8\u9ED8\u8BA4\u5B9E\u65F6\u62C9\u53D6\u5E76\u68C0\u6D4B\u53EF\u8FDE\u901A\u6A21\u578B\uFF09").option("-i, --input <file>", "\u8F93\u5165\u6587\u4EF6\uFF08\u4E5F\u53EF\u7528 @\u6587\u4EF6\u8DEF\u5F84\uFF09").option("-o, --output <file>", "\u8F93\u51FA\u6587\u4EF6\uFF08\u9ED8\u8BA4\u53E6\u5B58\u4E3A <\u539F\u540D>.<\u76EE\u6807\u8BED\u8A00><\u6269\u5C55\u540D>\uFF09").option("--glossary <file>", "\u672F\u8BED\u8868 JSON \u6587\u4EF6").option("--preset <name>", "\u6587\u4F53\u9884\u8BBE\uFF1Aformal / casual / literal / natural / concise \u6216\u81EA\u5B9A\u4E49\u9884\u8BBE").option("--concurrency <n>", "\u6587\u4EF6\u7FFB\u8BD1\u5E76\u53D1\u6570\uFF0C1\u20138\uFF08\u9ED8\u8BA4 3\uFF09").option("--chunk-chars <n>", "\u957F\u6587\u672C\u5206\u7247\u5B57\u7B26\u9884\u7B97\uFF08\u9ED8\u8BA4 4000\uFF09").option("--resume", "\u4ECE\u8F93\u51FA\u6587\u4EF6\u65C1\u7684\u68C0\u67E5\u70B9\u65AD\u70B9\u7EED\u8DD1").option("--review", "\u7FFB\u8BD1\u5B8C\u6210\u540E\u8FDB\u884C\u53EF\u9009\u4E8C\u6B21\u5BA1\u6821").option("--report <file>", "\u5C06\u8D28\u91CF\u62A5\u544A\u5199\u5165 JSON \u6587\u4EF6").option("--overwrite", "\u660E\u786E\u786E\u8BA4\u8986\u76D6\u5DF2\u5B58\u5728\u7684\u8F93\u51FA\u6587\u4EF6").helpOption("-h, --help", "\u663E\u793A\u5E2E\u52A9").allowExcessArguments(false).exitOverride();
   program.configureOutput({
     writeOut: (text) => io.stdout.write(text),
     writeErr: (text) => io.stderr.write(text)
@@ -2158,8 +2379,8 @@ function applySettingsIntent(prefs, instruction) {
           targetLanguage: intent.language.code,
           sourceLanguage: intent.source ? intent.source.code : prefs.sourceLanguage
         },
-        message: intent.persist ? `\u5DF2\u5C06\u9ED8\u8BA4\u76EE\u6807\u8BED\u8A00\u8BBE\u4E3A${intent.language.label}` : `\u672C\u6B21\u76EE\u6807\u8BED\u8A00\uFF1A${intent.language.label}`,
-        persist: intent.persist,
+        message: intent.persist ? `\u672C\u6B21\u76EE\u6807\u8BED\u8A00\u5DF2\u8BBE\u4E3A${intent.language.label}\uFF08\u5168\u65B0\u542F\u52A8\u6A21\u5F0F\uFF0C\u4E0D\u6301\u4E45\u5316\u5230\u672C\u5730\u914D\u7F6E\uFF09` : `\u672C\u6B21\u76EE\u6807\u8BED\u8A00\uFF1A${intent.language.label}`,
+        persist: false,
         needsContext: false
       };
     case "set_source":
@@ -2240,7 +2461,6 @@ async function runPrintMode(io, deps, prefs, client, instruction, options) {
       }
       const applied = applySettingsIntent(prefs, fileInstruction);
       effective2 = applied.prefs;
-      if (applied.persist) await savePreferences(effective2);
     }
     return await runFileTranslation(io, deps, effective2, client, uniqueRefs[0].path, options);
   }
@@ -2265,7 +2485,6 @@ async function runPrintMode(io, deps, prefs, client, instruction, options) {
       const applied = applySettingsIntent(prefs, instruction);
       effective = applied.prefs;
       settingsMessage = applied.message;
-      if (applied.persist) await savePreferences(effective);
       if (applied.needsContext && !stdinText.trim()) {
         throw new FyError("usage", "\u975E\u4EA4\u4E92\u6A21\u5F0F\u6CA1\u6709\u53EF\u4FEE\u6539\u7684\u4F1A\u8BDD\u4E0A\u4E0B\u6587", {
           hint: '\u76F4\u63A5\u63D0\u4F9B\u5F85\u7FFB\u8BD1\u6587\u672C\uFF0C\u4F8B\u5982 fy -p "Hello" -t zh\u3002'
@@ -2314,10 +2533,11 @@ async function main(deps) {
     return exitCodeFor(error);
   }
   try {
-    const prefs = await loadPreferences();
+    const prefs = createFreshPreferences();
     if (options.to) prefs.targetLanguage = resolveLanguageOption(options.to, "\u76EE\u6807\u8BED\u8A00");
     if (options.from) prefs.sourceLanguage = resolveLanguageOption(options.from, "\u6E90\u8BED\u8A00");
-    if (options.model) prefs.model = options.model.trim();
+    const explicitModel = options.model?.trim() || null;
+    if (explicitModel) prefs.model = explicitModel;
     if (options.preset) {
       const style = resolveStylePreset(prefs, options.preset);
       if (!style) {
@@ -2335,40 +2555,94 @@ async function main(deps) {
     }
     const printMode = Boolean(options.print) || !stdinIsTTY || Boolean(options.input);
     const timeoutMs = parseTimeout(options.timeout ?? deps.env.FY_CLI_TIMEOUT_MS);
+    const baseUrl = projectMode ? options.baseUrl ?? deps.env.FY_CLI_PROJECT_API_URL ?? PROJECT_API_URL : options.baseUrl ?? deps.env.FY_CLI_BASE_URL ?? DEFAULT_BASE_URL;
     const client = projectMode ? new ProjectClient({
-      baseUrl: options.baseUrl ?? deps.env.FY_CLI_PROJECT_API_URL ?? PROJECT_API_URL,
+      baseUrl,
       fetchImpl: deps.fetchImpl,
       timeoutMs
     }) : new NvidiaClient({
       apiKey,
-      baseUrl: options.baseUrl ?? deps.env.FY_CLI_BASE_URL ?? DEFAULT_BASE_URL,
+      baseUrl,
       fetchImpl: deps.fetchImpl,
       timeoutMs,
       onRetry: (event) => dim(io, `\u7B2C ${event.attempt} \u6B21\u91CD\u8BD5\uFF08${event.delayMs}ms \u540E\uFF09\uFF1A${event.reason}`)
     });
     if (printMode) return await runPrintMode(io, deps, prefs, client, instruction, options);
-    const catalog = new ModelCatalog(client);
-    const probes = new ProbeStore();
-    const savePrefs = (next) => savePreferences(next);
+    clearScreen(io);
+    await clearPersistedState();
+    const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
+    const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
+    const probeClient = projectMode ? new ProjectClient({
+      baseUrl,
+      fetchImpl: deps.fetchImpl,
+      timeoutMs: probeTimeoutMs
+    }) : new NvidiaClient({
+      apiKey,
+      baseUrl,
+      fetchImpl: deps.fetchImpl,
+      timeoutMs: probeTimeoutMs,
+      retry: { maxRetries: 0 }
+    });
+    const catalog = new ModelCatalog(client, { persist: false });
+    const probes = new ProbeStore({ persist: false });
+    const savePrefs = async (_next) => {
+    };
     const selectorDeps = {
       io,
       client,
+      probeClient,
       catalog,
       probes,
       prefs,
       savePrefs,
-      interactive
-    };
-    const selectModelFn = deps.selectModelImpl ?? selectModel;
-    const ready = await ensureConfigured({
-      io,
-      prefs,
       interactive,
-      selectModel: (selectOptions) => selectModelFn(selectorDeps, { ...selectOptions, refresh: selectOptions?.refresh || options.refreshModels }),
-      savePrefs,
-      chooseTargetLanguage: deps.chooseTargetLanguage
-    });
-    const session = new Session(ready);
+      probeConcurrency,
+      probeTimeoutMs
+    };
+    const probeAbort = new AbortController();
+    const onProbeSigint = () => {
+      probeAbort.abort();
+    };
+    process.on("SIGINT", onProbeSigint);
+    let discovery;
+    try {
+      discovery = await probeAndFilterModels(selectorDeps, {
+        signal: probeAbort.signal,
+        extraModels: !projectMode && explicitModel ? [explicitModel] : void 0
+      });
+    } finally {
+      process.removeListener("SIGINT", onProbeSigint);
+    }
+    if (discovery.reachable.length === 0) {
+      if (discovery.authError) {
+        throw new FyError("auth", discovery.authError, {
+          status: 401,
+          hint: "API Key \u65E0\u6548\u6216\u5DF2\u8FC7\u671F\u3002\u8BF7\u91CD\u65B0\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF NVIDIA_API_KEY\u3002"
+        });
+      }
+      throw new FyError("model", projectMode ? "\u9879\u76EE\u5728\u7EBF\u7FFB\u8BD1\u6A21\u578B\u5F53\u524D\u4E0D\u53EF\u8FDE\u901A" : "\u672A\u68C0\u6D4B\u5230\u4EFB\u4F55\u53EF\u8FDE\u901A\u6A21\u578B", {
+        hint: projectMode ? "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u540E\u91CD\u8BD5\uFF0C\u6216\u8BBE\u7F6E NVIDIA_API_KEY \u76F4\u8FDE NVIDIA Build\u3002" : "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u3001\u4EE3\u7406\u8BBE\u7F6E\u6216 NVIDIA_API_KEY \u6743\u9650\u540E\u91CD\u8BD5\u3002"
+      });
+    }
+    if (!projectMode && explicitModel) {
+      const matched = discovery.reachable.find((entry) => entry.model.id === explicitModel);
+      if (!matched) {
+        const failed = discovery.records[explicitModel];
+        throw new FyError(
+          "model",
+          `\u6307\u5B9A\u6A21\u578B ${explicitModel} \u5F53\u524D\u4E0D\u53EF\u8FDE\u901A${failed?.detail ? `\uFF1A${failed.detail}` : ""}`,
+          {
+            hint: "\u53BB\u6389 -m \u8BA9 fy \u81EA\u52A8\u9009\u7528\u6700\u5FEB\u7684\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u6216\u66F4\u6362\u5176\u4ED6\u53EF\u8FDE\u901A\u6A21\u578B\u3002"
+          }
+        );
+      }
+      prefs.model = explicitModel;
+    } else {
+      prefs.model = discovery.reachable[0]?.model.id ?? null;
+    }
+    prefs.onboarded = true;
+    const selectModelFn = deps.selectModelImpl ?? selectModel;
+    const session = new Session(prefs);
     const commands = {
       io,
       session,
@@ -2402,7 +2676,6 @@ async function main(deps) {
           }
           const applied = applySettingsIntent(session.prefs, fileInstruction);
           Object.assign(session.prefs, applied.prefs);
-          if (applied.persist) await savePrefs(session.prefs);
         }
         await runFileTranslation(io, deps, session.prefs, client, refs[0].path, options, signal);
       }
