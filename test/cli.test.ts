@@ -72,8 +72,13 @@ async function run(args: string[], options: RunOptions = {}) {
 }
 
 function okFetch(text = '你好'): FetchLike {
-  return async (url) => {
+  return async (url, init) => {
     if (url.endsWith('/models')) return modelsResponse(['test/model']);
+    const body = init.body ? (JSON.parse(String(init.body)) as { messages?: { content: string }[] }) : {};
+    const userText = body.messages?.[1]?.content ?? '';
+    if (userText.includes('今天天气很好，我想喝一杯茶。')) {
+      return chatResponse('The weather is nice today, and I would like a cup of tea.');
+    }
     return chatResponse(text);
   };
 }
@@ -435,6 +440,16 @@ describe('interactive fresh startup & model connectivity probing', () => {
           return chatResponse('今天天气很好。');
         }
       }
+      if (userContent.includes('今天天气很好，我想喝一杯茶。')) {
+        if (body.model === 'slow/model') {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          return chatResponse('The weather is nice today.');
+        }
+        if (body.model === 'fast/model') {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return chatResponse('The weather is nice today.');
+        }
+      }
       usedForTranslation.push(body.model);
       return chatResponse('你好');
     };
@@ -460,9 +475,14 @@ describe('interactive fresh startup & model connectivity probing', () => {
     let probeCalls = 0;
     const fetchImpl: FetchLike = async (_url, init) => {
       const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
-      if ((body.messages[1]?.content ?? '').includes('The weather is nice today')) {
+      const userText = body.messages[1]?.content ?? '';
+      if (userText.includes('The weather is nice today')) {
         probeCalls += 1;
         return chatResponse('今天天气很好。', 'stop', PROJECT_MODEL);
+      }
+      if (userText.includes('今天天气很好，我想喝一杯茶。')) {
+        probeCalls += 1;
+        return chatResponse('The weather is nice today.', 'stop', PROJECT_MODEL);
       }
       return chatResponse('你好', 'stop', PROJECT_MODEL);
     };
@@ -476,7 +496,7 @@ describe('interactive fresh startup & model connectivity probing', () => {
     });
 
     expect(result.code).toBe(0);
-    expect(probeCalls).toBe(1);
+    expect(probeCalls).toBe(2);
     expect(result.out).toBe('你好\n');
     expect(result.err).toContain(`模型连通性正常：${PROJECT_MODEL}`);
   });
@@ -539,6 +559,7 @@ describe('interactive fresh startup & model connectivity probing', () => {
       const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
       const userText = body.messages[1]?.content ?? '';
       if (userText.includes('The weather is nice today')) return chatResponse('今天天气很好。');
+      if (userText.includes('今天天气很好，我想喝一杯茶。')) return chatResponse('The weather is nice today.');
       systemPrompts.push(body.messages[0]?.content ?? '');
       userPayloads.push(userText);
       if (userText.includes('汉译英')) return chatResponse('Chinese to English');
@@ -567,12 +588,13 @@ describe('interactive fresh startup & model connectivity probing', () => {
   it('honours an explicit reachable -m model and rejects an unreachable -m model', async () => {
     const fetchImpl: FetchLike = async (url, init) => {
       if (url.endsWith('/models')) return modelsResponse(['fast/m', 'slow/m', 'dead/m']);
-      const body = JSON.parse(String(init.body)) as { model: string };
+      const body = JSON.parse(String(init.body)) as { model: string; messages: { content: string }[] };
       if (body.model === 'dead/m') return jsonResponse({}, 404);
+      const userText = body.messages[1]?.content ?? '';
       if (body.model === 'slow/m') {
         await new Promise((resolve) => setTimeout(resolve, 40));
-        return chatResponse('今天天气很好。');
       }
+      if (userText.includes('今天天气很好，我想喝一杯茶。')) return chatResponse('The weather is nice today.');
       return chatResponse('今天天气很好。');
     };
 

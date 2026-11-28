@@ -354,6 +354,7 @@ export interface DiscoverOptions {
   now?: () => number;
   extraModels?: readonly string[];
   models?: readonly ModelInfo[];
+  secondaryTargetLanguage?: string;
   onProgress?: (progress: ProbeProgress) => void;
 }
 
@@ -452,6 +453,50 @@ export async function discoverReachableModels(
 
   if (options.signal?.aborted) {
     throw new FyError('aborted', '已取消模型连通性检测');
+  }
+
+  // Stage 2 (bidirectional funnel): when a secondary target language is requested (e.g. zh<->en),
+  // verify only Stage-1-verified models in the reverse direction so one-way/echo models are filtered out.
+  const secondaryLang = options.secondaryTargetLanguage;
+  if (secondaryLang && secondaryLang !== targetLanguage && reachable.length > 0 && !authError) {
+    const stage1 = [...reachable];
+    reachable.length = 0;
+    let stage2Index = 0;
+    const stage2Worker = async (): Promise<void> => {
+      while (true) {
+        if (options.signal?.aborted) return;
+        const idx = stage2Index;
+        stage2Index += 1;
+        if (idx >= stage1.length) return;
+        const entry = stage1[idx] as ReachableModel;
+        const reverseRecord = await probeModel(client, entry.model.id, secondaryLang, {
+          signal: options.signal,
+          timeoutMs,
+          now,
+        });
+        if (reverseRecord.status === 'verified') {
+          const avgLatency = Math.round(
+            ((entry.record.latencyMs ?? 0) + (reverseRecord.latencyMs ?? 0)) / 2,
+          );
+          const merged: ProbeRecord = {
+            ...entry.record,
+            latencyMs: avgLatency,
+          };
+          records[entry.model.id] = merged;
+          reachable.push({ model: entry.model, record: merged });
+        } else {
+          records[entry.model.id] = {
+            ...reverseRecord,
+            detail: `双向复核未通过（${secondaryLang}）：${reverseRecord.detail ?? '无法正确翻译'}`,
+          };
+        }
+      }
+    };
+    const stage2Workers = Math.min(concurrency, stage1.length);
+    await Promise.all(Array.from({ length: stage2Workers }, () => stage2Worker()));
+    if (options.signal?.aborted) {
+      throw new FyError('aborted', '已取消模型连通性检测');
+    }
   }
 
   reachable.sort((a, b) => {

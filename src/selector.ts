@@ -68,6 +68,11 @@ export async function probeAndFilterModels(
     wroteInlineProgress = false;
   };
 
+  const secondaryTargetLanguage =
+    deps.prefs.autoPair && deps.prefs.autoPair[1] !== deps.prefs.targetLanguage
+      ? deps.prefs.autoPair[1]
+      : undefined;
+
   let result: DiscoveryResult;
   try {
     result = await discoverReachableModels(client, deps.prefs.targetLanguage, {
@@ -75,6 +80,7 @@ export async function probeAndFilterModels(
       timeoutMs: deps.probeTimeoutMs,
       signal: options.signal,
       extraModels: options.extraModels,
+      secondaryTargetLanguage,
       onProgress: (progress) => {
         if (silent || !deps.io.isTTY || progress.total <= 1) return;
         deps.io.stderr.write(

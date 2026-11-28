@@ -313,4 +313,28 @@ describe('discoverReachableModels', () => {
     expect(result.authError).toBeTruthy();
     expect(chatCalls).toBe(1);
   });
+
+  it('filters out one-way models that fail reverse-direction check when secondaryTargetLanguage is set', async () => {
+    const client = makeClient(async (url, init) => {
+      if (url.endsWith('/models')) return modelsResponse(['oneway/m', 'bilingual/m', 'dead/m']);
+      const body = JSON.parse(String(init.body)) as { model: string; messages: { content: string }[] };
+      const user = body.messages[1]?.content ?? '';
+      if (body.model === 'dead/m') return jsonResponse({}, 404);
+      if (user.includes('The weather is nice today')) {
+        // Both pass en -> zh
+        return chatResponse('今天天气很好，我想喝一杯茶。');
+      }
+      // Reverse probe (zh -> en): oneway/m echoes Chinese, bilingual/m translates to English
+      if (body.model === 'oneway/m') return chatResponse('今天天气很好，我想喝一杯茶。');
+      return chatResponse('The weather is nice today, and I would like a cup of tea.');
+    });
+
+    const result = await discoverReachableModels(client, 'zh', {
+      concurrency: 3,
+      secondaryTargetLanguage: 'en',
+    });
+    expect(result.reachable.map((entry) => entry.model.id)).toEqual(['bilingual/m']);
+    expect(result.records['oneway/m']?.status).toBe('invalid');
+    expect(result.records['oneway/m']?.detail).toContain('双向复核未通过');
+  });
 });
