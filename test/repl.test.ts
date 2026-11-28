@@ -136,6 +136,14 @@ describe('REPL basics', () => {
     h.input.end();
     expect(await h.done).toBe(0);
   });
+
+  it('executes consecutive slash commands separately instead of merging them as a paste', async () => {
+    const { fetchImpl } = bodies();
+    const h = harness(fetchImpl);
+    h.input.write('/status\n/exit\n');
+    expect(await h.done).toBe(0);
+    expect(h.stderr.text()).toContain('fy 状态');
+  });
 });
 
 describe('REPL multi-turn behaviour', () => {

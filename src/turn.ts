@@ -70,7 +70,7 @@ export async function handleNaturalLanguage(line: string, ctx: TurnContext, sign
       if (intent.source) prefs.sourceLanguage = intent.source.code;
       if (intent.persist) {
         await ctx.savePrefs(prefs);
-        info(ctx.io, `已将默认目标语言设为${intent.language.label}（后续会话生效）`);
+        info(ctx.io, `已将当前会话默认目标语言设为${intent.language.label}（全新启动模式，仅本次会话生效）`);
         return;
       }
       info(ctx.io, `本次会话目标语言：${intent.language.label}`);

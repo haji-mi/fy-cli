@@ -1,25 +1,35 @@
 import { Readable } from 'node:stream';
 import type { Writable } from 'node:stream';
 import { Command, CommanderError } from 'commander';
-import { loadPreferences, resolveStylePreset, savePreferences, type Preferences } from './config.js';
+import {
+  clearPersistedState,
+  createFreshPreferences,
+  resolveStylePreset,
+  type Preferences,
+} from './config.js';
 import { FyError, exitCodeFor } from './errors.js';
 import { translateFile } from './filePipeline.js';
 import { extractFileReferences, stripFileReferences, type FileReference } from './fileRef.js';
 import { loadGlossary, mergeGlossary } from './glossary.js';
 import { mergeStyle, routeIntent } from './intent.js';
 import { findLanguage, languageLabel } from './languages.js';
-import { ModelCatalog, ProbeStore, assertModelSelected } from './models.js';
+import {
+  DEFAULT_PROBE_CONCURRENCY,
+  DEFAULT_PROBE_TIMEOUT_MS,
+  ModelCatalog,
+  ProbeStore,
+  assertModelSelected,
+} from './models.js';
 import { DEFAULT_BASE_URL, NvidiaClient, type FetchLike, type ModelClient } from './nvidia.js';
 import { PROJECT_API_URL, PROJECT_MODEL, ProjectClient } from './project.js';
-import { ensureConfigured } from './onboarding.js';
 import { formatQualitySummary } from './quality.js';
 import { reportError } from './report.js';
 import { runRepl } from './repl.js';
-import { selectModel, retestCurrentModel, type SelectorDeps } from './selector.js';
+import { probeAndFilterModels, retestCurrentModel, selectModel, type SelectorDeps } from './selector.js';
 import { Session } from './session.js';
 import { TranslationService } from './translate.js';
 import { VERSION } from './version.js';
-import { createIO, dim, info, warn, type IO } from './ui.js';
+import { clearScreen, createIO, dim, info, warn, type IO } from './ui.js';
 import type { CommandContext } from './commands.js';
 
 export interface CliDeps {
@@ -32,6 +42,8 @@ export interface CliDeps {
   interactiveOverride?: boolean;
   selectModelImpl?: (deps: SelectorDeps, options?: { refresh?: boolean }) => Promise<string | null>;
   chooseTargetLanguage?: (current: string) => Promise<string>;
+  probeConcurrency?: number;
+  probeTimeoutMs?: number;
 }
 
 interface CliOptions {
@@ -82,6 +94,22 @@ function parseTimeout(value: string | undefined): number {
   return Math.floor(parsed);
 }
 
+function parseProbeTimeout(value: string | undefined, requestTimeoutMs: number): number {
+  if (!value) return Math.min(DEFAULT_PROBE_TIMEOUT_MS, requestTimeoutMs);
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 500) {
+    return Math.min(DEFAULT_PROBE_TIMEOUT_MS, requestTimeoutMs);
+  }
+  return Math.min(Math.floor(parsed), requestTimeoutMs);
+}
+
+function parseProbeConcurrency(value: string | undefined): number {
+  if (!value) return DEFAULT_PROBE_CONCURRENCY;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 16) return DEFAULT_PROBE_CONCURRENCY;
+  return parsed;
+}
+
 function parsePositiveInt(value: string | undefined, fallback: number, min: number, max: number, flag: string): number {
   if (!value) return fallback;
   const parsed = Number(value);
@@ -104,7 +132,7 @@ function buildProgram(io: IO): Command {
     .option('-m, --model <id>', '指定模型 ID')
     .option('--base-url <url>', 'API 基地址（默认使用项目在线 API）')
     .option('--timeout <ms>', '单次请求超时毫秒数（默认 120000）')
-    .option('--refresh-models', '强制刷新模型目录缓存')
+    .option('--refresh-models', '兼容选项（交互启动默认实时拉取并检测可连通模型）')
     .option('-i, --input <file>', '输入文件（也可用 @文件路径）')
     .option('-o, --output <file>', '输出文件（默认另存为 <原名>.<目标语言><扩展名>）')
     .option('--glossary <file>', '术语表 JSON 文件')
@@ -139,9 +167,9 @@ function applySettingsIntent(
           sourceLanguage: intent.source ? intent.source.code : prefs.sourceLanguage,
         },
         message: intent.persist
-          ? `已将默认目标语言设为${intent.language.label}`
+          ? `本次目标语言已设为${intent.language.label}（全新启动模式，不持久化到本地配置）`
           : `本次目标语言：${intent.language.label}`,
-        persist: intent.persist,
+        persist: false,
         needsContext: false,
       };
     case 'set_source':
@@ -240,7 +268,6 @@ async function runPrintMode(
       }
       const applied = applySettingsIntent(prefs, fileInstruction);
       effective = applied.prefs;
-      if (applied.persist) await savePreferences(effective);
     }
     return await runFileTranslation(io, deps, effective, client, uniqueRefs[0].path, options);
   }
@@ -268,7 +295,6 @@ async function runPrintMode(
       const applied = applySettingsIntent(prefs, instruction);
       effective = applied.prefs;
       settingsMessage = applied.message;
-      if (applied.persist) await savePreferences(effective);
       if (applied.needsContext && !stdinText.trim()) {
         throw new FyError('usage', '非交互模式没有可修改的会话上下文', {
           hint: '直接提供待翻译文本，例如 fy -p "Hello" -t zh。',
@@ -321,10 +347,11 @@ export async function main(deps: CliDeps): Promise<number> {
   }
 
   try {
-    const prefs = await loadPreferences();
+    const prefs = createFreshPreferences();
     if (options.to) prefs.targetLanguage = resolveLanguageOption(options.to, '目标语言');
     if (options.from) prefs.sourceLanguage = resolveLanguageOption(options.from, '源语言');
-    if (options.model) prefs.model = options.model.trim();
+    const explicitModel = options.model?.trim() || null;
+    if (explicitModel) prefs.model = explicitModel;
     if (options.preset) {
       const style = resolveStylePreset(prefs, options.preset);
       if (!style) {
@@ -343,15 +370,19 @@ export async function main(deps: CliDeps): Promise<number> {
 
     const printMode = Boolean(options.print) || !stdinIsTTY || Boolean(options.input);
     const timeoutMs = parseTimeout(options.timeout ?? deps.env.FY_CLI_TIMEOUT_MS);
+    const baseUrl = projectMode
+      ? options.baseUrl ?? deps.env.FY_CLI_PROJECT_API_URL ?? PROJECT_API_URL
+      : options.baseUrl ?? deps.env.FY_CLI_BASE_URL ?? DEFAULT_BASE_URL;
+
     const client: ModelClient = projectMode
       ? new ProjectClient({
-          baseUrl: options.baseUrl ?? deps.env.FY_CLI_PROJECT_API_URL ?? PROJECT_API_URL,
+          baseUrl,
           fetchImpl: deps.fetchImpl,
           timeoutMs,
         })
       : new NvidiaClient({
           apiKey,
-          baseUrl: options.baseUrl ?? deps.env.FY_CLI_BASE_URL ?? DEFAULT_BASE_URL,
+          baseUrl,
           fetchImpl: deps.fetchImpl,
           timeoutMs,
           onRetry: (event) => dim(io, `第 ${event.attempt} 次重试（${event.delayMs}ms 后）：${event.reason}`),
@@ -359,30 +390,91 @@ export async function main(deps: CliDeps): Promise<number> {
 
     if (printMode) return await runPrintMode(io, deps, prefs, client, instruction, options);
 
-    const catalog = new ModelCatalog(client);
-    const probes = new ProbeStore();
-    const savePrefs = (next: Preferences) => savePreferences(next);
+    // 交互拉起：清屏、清理遗留磁盘状态，确保每次都是纯内存全新会话。
+    clearScreen(io);
+    await clearPersistedState();
+
+    const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
+    const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
+    const probeClient: ModelClient = projectMode
+      ? new ProjectClient({
+          baseUrl,
+          fetchImpl: deps.fetchImpl,
+          timeoutMs: probeTimeoutMs,
+        })
+      : new NvidiaClient({
+          apiKey,
+          baseUrl,
+          fetchImpl: deps.fetchImpl,
+          timeoutMs: probeTimeoutMs,
+          retry: { maxRetries: 0 },
+        });
+
+    const catalog = new ModelCatalog(client, { persist: false });
+    const probes = new ProbeStore({ persist: false });
+    const savePrefs = async (_next: Preferences): Promise<void> => {};
     const selectorDeps: SelectorDeps = {
       io,
       client,
+      probeClient,
       catalog,
       probes,
       prefs,
       savePrefs,
       interactive,
+      probeConcurrency,
+      probeTimeoutMs,
     };
-    const selectModelFn = deps.selectModelImpl ?? selectModel;
-    const ready = await ensureConfigured({
-      io,
-      prefs,
-      interactive,
-      selectModel: (selectOptions) =>
-        selectModelFn(selectorDeps, { ...selectOptions, refresh: selectOptions?.refresh || options.refreshModels }),
-      savePrefs,
-      chooseTargetLanguage: deps.chooseTargetLanguage,
-    });
 
-    const session = new Session(ready);
+    const probeAbort = new AbortController();
+    const onProbeSigint = (): void => {
+      probeAbort.abort();
+    };
+    process.on('SIGINT', onProbeSigint);
+    let discovery;
+    try {
+      discovery = await probeAndFilterModels(selectorDeps, {
+        signal: probeAbort.signal,
+        extraModels: !projectMode && explicitModel ? [explicitModel] : undefined,
+      });
+    } finally {
+      process.removeListener('SIGINT', onProbeSigint);
+    }
+
+    if (discovery.reachable.length === 0) {
+      if (discovery.authError) {
+        throw new FyError('auth', discovery.authError, {
+          status: 401,
+          hint: 'API Key 无效或已过期。请重新设置环境变量 NVIDIA_API_KEY。',
+        });
+      }
+      throw new FyError('model', projectMode ? '项目在线翻译模型当前不可连通' : '未检测到任何可连通模型', {
+        hint: projectMode
+          ? '请检查网络连接后重试，或设置 NVIDIA_API_KEY 直连 NVIDIA Build。'
+          : '请检查网络连接、代理设置或 NVIDIA_API_KEY 权限后重试。',
+      });
+    }
+
+    if (!projectMode && explicitModel) {
+      const matched = discovery.reachable.find((entry) => entry.model.id === explicitModel);
+      if (!matched) {
+        const failed = discovery.records[explicitModel];
+        throw new FyError(
+          'model',
+          `指定模型 ${explicitModel} 当前不可连通${failed?.detail ? `：${failed.detail}` : ''}`,
+          {
+            hint: '去掉 -m 让 fy 自动选用最快的可连通模型，或更换其他可连通模型。',
+          },
+        );
+      }
+      prefs.model = explicitModel;
+    } else {
+      prefs.model = discovery.reachable[0]?.model.id ?? null;
+    }
+    prefs.onboarded = true;
+
+    const selectModelFn = deps.selectModelImpl ?? selectModel;
+    const session = new Session(prefs);
     const commands: CommandContext = {
       io,
       session,
@@ -417,7 +509,6 @@ export async function main(deps: CliDeps): Promise<number> {
           }
           const applied = applySettingsIntent(session.prefs, fileInstruction);
           Object.assign(session.prefs, applied.prefs);
-          if (applied.persist) await savePrefs(session.prefs);
         }
         await runFileTranslation(io, deps, session.prefs, client, refs[0].path, options, signal);
       },

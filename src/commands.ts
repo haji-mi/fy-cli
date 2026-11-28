@@ -1,7 +1,6 @@
 import { describeStyle, resolveStylePreset, STYLE_PRESETS, type Preferences } from './config.js';
 import { languageLabel } from './languages.js';
 import { STATUS_LABELS, type ModelCatalog, type ProbeStore } from './models.js';
-import { configPath } from './paths.js';
 import type { Session } from './session.js';
 import { dim, heading, info, success, warn, type IO } from './ui.js';
 
@@ -31,21 +30,21 @@ const HELP_LINES = [
   '  润色一下 / 换个说法          基于上一版译文修改',
   '  重新翻译 / 重新翻译成英文     重译上一段原文',
   '  保留代码和变量名不翻译        添加保留规则',
-  '  以后默认翻译成英文           修改默认目标语言（持久保存）',
+  '  以后默认翻译成英文           更新当前会话默认目标语言（全新启动模式下仅本次生效）',
   '',
   '斜杠命令（不消耗翻译请求）：',
-  '  /model            搜索、选择并测试模型',
-  '  /model refresh    强制刷新模型目录后选择',
-  '  /model test       重新测试当前模型',
+  '  /model            从本次可连通模型中搜索并切换',
+  '  /model refresh    重新拉取并测试模型连通性（仅保留可连通模型）',
+  '  /model test       重新测试当前模型连通性',
   '  /preset           列出文体预设',
   '  /preset <名称>    应用文体预设',
-  '  /preset save <名称> 将当前文体保存为自定义预设',
-  '  /status           查看模型、语言、文体与连接状态',
+  '  /preset save <名称> 将当前文体保存为本次会话预设',
+  '  /status           查看模型、语言、文体与可连通模型状态',
   '  /clear            清空当前会话上下文',
   '  /help             显示本帮助',
   '  /exit             退出（Ctrl+D 同样退出）',
   '',
-  '隐私：原文会发送到翻译服务；本地不保存翻译正文，个人 API Key 仅从环境变量读取。',
+  '隐私与状态：每次终端启动均为全新状态，不读写本地配置与模型缓存；原文会发送到翻译服务，个人 API Key 仅从环境变量读取。',
 ];
 
 async function showStatus(ctx: CommandContext): Promise<void> {
@@ -63,8 +62,8 @@ async function showStatus(ctx: CommandContext): Promise<void> {
   info(io, `保留规则：${prefs.preserve.length === 0 ? '无' : prefs.preserve.join('；')}`);
   info(io, `会话上下文：${session.turns.length} 轮（/clear 可清空）`);
   info(io, `API：${ctx.apiMode === 'project' ? '项目在线翻译服务（密钥由服务端管理）' : ctx.apiKeyPresent ? 'NVIDIA API（NVIDIA_API_KEY）' : '未配置'}`);
-  info(io, `模型目录缓存：${cached ? `${cached.count} 个模型 · ${new Date(cached.fetchedAt).toLocaleString()}` : '无缓存'}`);
-  dim(io, `配置文件：${configPath()}`);
+  info(io, `本次可连通模型：${cached ? `${cached.count} 个模型 · ${new Date(cached.fetchedAt).toLocaleString()}` : '未检测'}`);
+  dim(io, '会话状态：全新纯会话态（每次启动自动重置，不读写本地配置与缓存）');
 }
 
 export async function handleSlashCommand(line: string, ctx: CommandContext): Promise<CommandResult> {
@@ -110,7 +109,7 @@ export async function handleSlashCommand(line: string, ctx: CommandContext): Pro
           [name]: { ...ctx.session.prefs.style, extra: [...ctx.session.prefs.style.extra] },
         };
         if (ctx.savePrefs) await ctx.savePrefs(ctx.session.prefs);
-        success(ctx.io, `已保存文体预设：${name}`);
+        success(ctx.io, `已保存文体预设：${name}（仅本次会话生效）`);
         return { exit: false };
       }
       const style = resolveStylePreset(ctx.session.prefs, action);

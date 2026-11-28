@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { readFile, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { DEFAULT_PREFERENCES, loadPreferences, savePreferences } from '../src/config.js';
+import { DEFAULT_PREFERENCES, savePreferences } from '../src/config.js';
 import { main } from '../src/cli.js';
 import type { FetchLike } from '../src/nvidia.js';
+import { catalogCachePath, configPath, probeCachePath } from '../src/paths.js';
+import { PROJECT_MODEL } from '../src/project.js';
 import { VERSION } from '../src/version.js';
-import { chatResponse, fakeStdin, jsonResponse, makeTmpDir, memoryStream } from './helpers.js';
+import { chatResponse, fakeStdin, jsonResponse, makeTmpDir, memoryStream, modelsResponse } from './helpers.js';
 
 const KEY = 'nvapi-unit-test-key-123456';
 
@@ -27,11 +30,14 @@ afterEach(async () => {
 interface RunOptions {
   fetchImpl?: FetchLike;
   stdin?: string;
+  stdinLines?: string[];
   tty?: boolean;
   env?: Record<string, string | undefined>;
   interactiveOverride?: boolean;
   selectModelImpl?: () => Promise<string | null>;
   chooseTargetLanguage?: () => Promise<string>;
+  probeConcurrency?: number;
+  probeTimeoutMs?: number;
 }
 
 async function run(args: string[], options: RunOptions = {}) {
@@ -40,7 +46,7 @@ async function run(args: string[], options: RunOptions = {}) {
   const stdin = fakeStdin(options.tty ?? false);
   if (options.stdin !== undefined) stdin.write(options.stdin);
   if (!options.tty) stdin.end();
-  const code = await main({
+  const pending = main({
     argv: ['node', 'fy', ...args],
     env: { NVIDIA_API_KEY: KEY, ...options.env },
     stdout,
@@ -52,16 +58,24 @@ async function run(args: string[], options: RunOptions = {}) {
       ? async () => options.selectModelImpl?.() ?? null
       : undefined,
     chooseTargetLanguage: options.chooseTargetLanguage,
+    probeConcurrency: options.probeConcurrency,
+    probeTimeoutMs: options.probeTimeoutMs,
   });
+  if (options.stdinLines) {
+    for (const line of options.stdinLines) {
+      await new Promise((resolve) => setTimeout(resolve, 45));
+      stdin.write(`${line}\n`);
+    }
+  }
+  const code = await pending;
   return { code, out: stdout.text(), err: stderr.text() };
 }
 
-async function withModel(model = 'test/model') {
-  await savePreferences({ ...DEFAULT_PREFERENCES, model, onboarded: true });
-}
-
 function okFetch(text = '你好'): FetchLike {
-  return async () => chatResponse(text);
+  return async (url) => {
+    if (url.endsWith('/models')) return modelsResponse(['test/model']);
+    return chatResponse(text);
+  };
 }
 
 describe('startup arguments', () => {
@@ -84,8 +98,7 @@ describe('startup arguments', () => {
   });
 
   it('rejects invalid timeout values', async () => {
-    await withModel();
-    const result = await run(['-p', 'Hello', '--timeout', '5']);
+    const result = await run(['-p', 'Hello', '-m', 'test/model', '--timeout', '5']);
     expect(result.code).toBe(2);
   });
 });
@@ -109,40 +122,46 @@ describe('missing configuration', () => {
     expect(requestOrigin).toBe('https://fy-translator-rotsdrhw6bt.qoder.zone');
   });
 
-  it('asks for a model when none is configured', async () => {
+  it('asks for a model in direct -p mode when -m is omitted even if legacy config exists', async () => {
+    await savePreferences({ ...DEFAULT_PREFERENCES, model: 'stale/model', targetLanguage: 'ja', onboarded: true });
     const result = await run(['-p', 'Hello'], { fetchImpl: okFetch() });
     expect(result.code).toBe(2);
     expect(result.err).toContain('尚未选择模型');
   });
 
   it('rejects unknown languages', async () => {
-    await withModel();
-    const result = await run(['-p', 'Hello', '-t', 'klingon'], { fetchImpl: okFetch() });
+    const result = await run(['-p', 'Hello', '-m', 'test/model', '-t', 'klingon'], { fetchImpl: okFetch() });
     expect(result.code).toBe(2);
     expect(result.err).toContain('无法识别目标语言');
   });
 });
 
 describe('print mode', () => {
-  it('writes only the translation to stdout', async () => {
-    await withModel();
-    const result = await run(['-p', 'Hello'], { fetchImpl: okFetch() });
+  it('writes only the translation to stdout and ignores stale persisted preferences', async () => {
+    await savePreferences({ ...DEFAULT_PREFERENCES, model: 'stale/model', targetLanguage: 'ja', onboarded: true });
+    let system = '';
+    const result = await run(['-p', 'Hello', '-m', 'test/model'], {
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
+        system = body.messages[0]?.content ?? '';
+        return chatResponse('你好');
+      },
+    });
     expect(result.code).toBe(0);
     expect(result.out).toBe('你好\n');
     expect(result.err).toBe('');
+    expect(system).toContain('中文');
   });
 
   it('accepts piped stdin without -p', async () => {
-    await withModel();
-    const result = await run([], { stdin: 'Hello\n', fetchImpl: okFetch() });
+    const result = await run(['-m', 'test/model'], { stdin: 'Hello\n', fetchImpl: okFetch() });
     expect(result.code).toBe(0);
     expect(result.out).toBe('你好\n');
   });
 
   it('accepts piped stdin with -p and -t', async () => {
-    await withModel();
     let system = '';
-    const result = await run(['-p', '-t', 'ja'], {
+    const result = await run(['-p', '-t', 'ja', '-m', 'test/model'], {
       stdin: 'Hello\n',
       fetchImpl: async (_url, init) => {
         const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
@@ -156,9 +175,8 @@ describe('print mode', () => {
   });
 
   it('honours natural language instructions in -p', async () => {
-    await withModel();
     let system = '';
-    const result = await run(['-p', '翻译成日语：Hello'], {
+    const result = await run(['-p', '-m', 'test/model', '翻译成日语：Hello'], {
       fetchImpl: async (_url, init) => {
         const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
         system = body.messages[0]?.content ?? '';
@@ -169,18 +187,17 @@ describe('print mode', () => {
     expect(system).toContain('日语');
   });
 
-  it('persists a default-language instruction without translating', async () => {
-    await withModel();
-    const result = await run(['-p', '以后默认翻译成英文'], { fetchImpl: okFetch() });
+  it('handles a default-language instruction without writing persistent config', async () => {
+    const result = await run(['-p', '-m', 'test/model', '以后默认翻译成英文'], { fetchImpl: okFetch() });
     expect(result.code).toBe(0);
     expect(result.out).toBe('');
-    expect((await loadPreferences()).targetLanguage).toBe('en');
+    expect(result.err).toContain('全新启动模式');
+    expect(existsSync(configPath())).toBe(false);
   });
 
-  it('applies a language instruction to piped text', async () => {
-    await withModel();
+  it('applies a language instruction to piped text without mutating disk config', async () => {
     let system = '';
-    const result = await run(['-p', '翻译成日语'], {
+    const result = await run(['-p', '-m', 'test/model', '翻译成日语'], {
       stdin: 'Hello\n',
       fetchImpl: async (_url, init) => {
         const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
@@ -190,25 +207,22 @@ describe('print mode', () => {
     });
     expect(result.out).toBe('こんにちは\n');
     expect(system).toContain('日语');
-    expect((await loadPreferences()).targetLanguage).toBe('zh');
+    expect(existsSync(configPath())).toBe(false);
   });
 
   it('fails with usage code when there is no input', async () => {
-    await withModel();
-    const result = await run(['-p'], { fetchImpl: okFetch() });
+    const result = await run(['-p', '-m', 'test/model'], { fetchImpl: okFetch() });
     expect(result.code).toBe(2);
     expect(result.err).toContain('没有可翻译的输入');
   });
 
   it('keeps warnings off stdout', async () => {
-    await withModel();
-    const result = await run(['-p', 'Hello'], { fetchImpl: okFetch('译文：你好') });
+    const result = await run(['-p', '-m', 'test/model', 'Hello'], { fetchImpl: okFetch('译文：你好') });
     expect(result.out).toBe('你好\n');
     expect(result.err).toContain('已移除');
   });
 
-  it('uses -m to override the stored model', async () => {
-    await withModel('stored/model');
+  it('uses -m to select the requested model', async () => {
     let model = '';
     await run(['-p', 'Hello', '-m', 'other/model'], {
       fetchImpl: async (_url, init) => {
@@ -217,37 +231,34 @@ describe('print mode', () => {
       },
     });
     expect(model).toBe('other/model');
-    expect((await loadPreferences()).model).toBe('stored/model');
   });
 });
 
 describe('print mode error codes', () => {
   it('maps auth failure to 3 and redacts the key', async () => {
-    await withModel();
-    const result = await run(['-p', 'Hello'], { fetchImpl: async () => new Response(`bad key ${KEY}`, { status: 401 }) });
+    const result = await run(['-p', 'Hello', '-m', 'test/model'], {
+      fetchImpl: async () => new Response(`bad key ${KEY}`, { status: 401 }),
+    });
     expect(result.code).toBe(3);
     expect(result.err).not.toContain(KEY);
     expect(result.out).toBe('');
   });
 
   it('maps a missing model to 6', async () => {
-    await withModel();
-    const result = await run(['-p', 'Hello'], { fetchImpl: async () => jsonResponse({}, 404) });
+    const result = await run(['-p', 'Hello', '-m', 'test/model'], { fetchImpl: async () => jsonResponse({}, 404) });
     expect(result.code).toBe(6);
   });
 
   it('maps exhausted rate limits to 4', async () => {
-    await withModel();
-    const result = await run(['-p', 'Hello'], {
+    const result = await run(['-p', 'Hello', '-m', 'test/model'], {
       fetchImpl: async () => jsonResponse({}, 429, { 'retry-after': '0' }),
     });
     expect(result.code).toBe(4);
   }, 20_000);
 
   it('retries a transient network failure and succeeds', async () => {
-    await withModel();
     let calls = 0;
-    const result = await run(['-p', 'Hello'], {
+    const result = await run(['-p', 'Hello', '-m', 'test/model'], {
       fetchImpl: async () => {
         calls += 1;
         if (calls === 1) throw new TypeError('fetch failed');
@@ -260,19 +271,17 @@ describe('print mode error codes', () => {
   });
 
   it('maps empty model output to 7', async () => {
-    await withModel();
-    const result = await run(['-p', 'Hello'], { fetchImpl: okFetch('   ') });
+    const result = await run(['-p', 'Hello', '-m', 'test/model'], { fetchImpl: okFetch('   ') });
     expect(result.code).toBe(7);
   });
 });
 
 describe('file mode', () => {
   it('translates an input file and keeps stdout clean', async () => {
-    await withModel();
     const inputPath = path.join(tmp.dir, 'input.txt');
     const outputPath = path.join(tmp.dir, 'output.txt');
     await writeFile(inputPath, 'Hello', 'utf8');
-    const result = await run(['-i', inputPath, '-o', outputPath], { fetchImpl: okFetch() });
+    const result = await run(['-i', inputPath, '-o', outputPath, '-m', 'test/model'], { fetchImpl: okFetch() });
     expect(result.code).toBe(0);
     expect(result.out).toBe('');
     expect(result.err).toContain('已写入');
@@ -280,37 +289,34 @@ describe('file mode', () => {
   });
 
   it('uses a safe default output name', async () => {
-    await withModel();
     const inputPath = path.join(tmp.dir, 'doc.md');
     await writeFile(inputPath, 'Hello', 'utf8');
-    const result = await run(['-i', inputPath], { fetchImpl: okFetch() });
+    const result = await run(['-i', inputPath, '-m', 'test/model'], { fetchImpl: okFetch() });
     expect(result.code).toBe(0);
     expect(await readFile(path.join(tmp.dir, 'doc.zh.md'), 'utf8')).toBe('你好');
   });
 
   it('accepts @file references in arguments and stdin', async () => {
-    await withModel();
     const inputPath = path.join(tmp.dir, 'input.txt');
     await writeFile(inputPath, 'Hello', 'utf8');
-    const fromArg = await run([`@${inputPath}`], { fetchImpl: okFetch() });
+    const fromArg = await run([`@${inputPath}`, '-m', 'test/model'], { fetchImpl: okFetch() });
     expect(fromArg.code).toBe(0);
     expect(await readFile(path.join(tmp.dir, 'input.zh.txt'), 'utf8')).toBe('你好');
 
     const secondPath = path.join(tmp.dir, 'second.txt');
     await writeFile(secondPath, 'World', 'utf8');
-    const fromStdin = await run([], { stdin: `@${secondPath}\n`, fetchImpl: okFetch() });
+    const fromStdin = await run(['-m', 'test/model'], { stdin: `@${secondPath}\n`, fetchImpl: okFetch() });
     expect(fromStdin.code).toBe(0);
     expect(await readFile(path.join(tmp.dir, 'second.zh.txt'), 'utf8')).toBe('你好');
   });
 
   it('applies language, glossary and preset options to file translation', async () => {
-    await withModel();
     const inputPath = path.join(tmp.dir, 'input.txt');
     const glossaryPath = path.join(tmp.dir, 'glossary.json');
     await writeFile(inputPath, 'Hello API', 'utf8');
     await writeFile(glossaryPath, JSON.stringify({ API: '接口' }), 'utf8');
     let system = '';
-    const result = await run(['-i', inputPath, '翻译成日语', '--glossary', glossaryPath, '--preset', 'formal'], {
+    const result = await run(['-i', inputPath, '-m', 'test/model', '翻译成日语', '--glossary', glossaryPath, '--preset', 'formal'], {
       fetchImpl: async (_url, init) => {
         const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
         system = body.messages[0]?.content ?? '';
@@ -324,38 +330,35 @@ describe('file mode', () => {
   });
 
   it('writes an optional JSON quality report', async () => {
-    await withModel();
     const inputPath = path.join(tmp.dir, 'input.txt');
     const reportPath = path.join(tmp.dir, 'report.json');
     await writeFile(inputPath, 'Hello', 'utf8');
-    const result = await run(['-i', inputPath, '--report', reportPath], { fetchImpl: okFetch() });
+    const result = await run(['-i', inputPath, '-m', 'test/model', '--report', reportPath], { fetchImpl: okFetch() });
     expect(result.code).toBe(0);
     expect(result.err).toContain('质量报告');
     expect(JSON.parse(await readFile(reportPath, 'utf8'))).toMatchObject({ model: 'test/model', chunks: 1 });
   });
 
   it('refuses to overwrite unless --overwrite is explicit', async () => {
-    await withModel();
     const inputPath = path.join(tmp.dir, 'input.txt');
     const outputPath = path.join(tmp.dir, 'output.txt');
     await writeFile(inputPath, 'Hello', 'utf8');
     await writeFile(outputPath, 'keep', 'utf8');
-    const refused = await run(['-i', inputPath, '-o', outputPath], { fetchImpl: okFetch() });
+    const refused = await run(['-i', inputPath, '-o', outputPath, '-m', 'test/model'], { fetchImpl: okFetch() });
     expect(refused.code).toBe(2);
     expect(await readFile(outputPath, 'utf8')).toBe('keep');
 
-    const accepted = await run(['-i', inputPath, '-o', outputPath, '--overwrite'], { fetchImpl: okFetch() });
+    const accepted = await run(['-i', inputPath, '-o', outputPath, '-m', 'test/model', '--overwrite'], { fetchImpl: okFetch() });
     expect(accepted.code).toBe(0);
     expect(await readFile(outputPath, 'utf8')).toBe('你好');
   });
 
   it('runs second-pass review for files', async () => {
-    await withModel();
     const inputPath = path.join(tmp.dir, 'input.txt');
     const outputPath = path.join(tmp.dir, 'output.txt');
     await writeFile(inputPath, 'Hello', 'utf8');
     let calls = 0;
-    const result = await run(['-i', inputPath, '-o', outputPath, '--review'], {
+    const result = await run(['-i', inputPath, '-o', outputPath, '-m', 'test/model', '--review'], {
       fetchImpl: async () => {
         calls += 1;
         return chatResponse(calls === 1 ? '你好' : '您好');
@@ -367,13 +370,12 @@ describe('file mode', () => {
   });
 
   it('does not wait for stdin when an input file is explicit', async () => {
-    await withModel();
     const inputPath = path.join(tmp.dir, 'input.txt');
     const outputPath = path.join(tmp.dir, 'output.txt');
     await writeFile(inputPath, 'Hello', 'utf8');
     const stdin = fakeStdin(false);
     const pending = main({
-      argv: ['node', 'fy', '-i', inputPath, '-o', outputPath],
+      argv: ['node', 'fy', '-i', inputPath, '-o', outputPath, '-m', 'test/model'],
       env: { NVIDIA_API_KEY: KEY },
       stdout: memoryStream(),
       stderr: memoryStream(),
@@ -387,67 +389,185 @@ describe('file mode', () => {
   });
 
   it('rejects invalid file options', async () => {
-    await withModel();
     const inputPath = path.join(tmp.dir, 'input.txt');
     await writeFile(inputPath, 'Hello', 'utf8');
-    const result = await run(['-i', inputPath, '--concurrency', '99'], { fetchImpl: okFetch() });
+    const result = await run(['-i', inputPath, '-m', 'test/model', '--concurrency', '99'], { fetchImpl: okFetch() });
     expect(result.code).toBe(2);
     expect(result.err).toContain('--concurrency');
   });
 
   it('rejects file-only options in plain text mode', async () => {
-    await withModel();
-    const result = await run(['-p', 'Hello', '-o', 'out.txt'], { fetchImpl: okFetch() });
+    const result = await run(['-p', 'Hello', '-m', 'test/model', '-o', 'out.txt'], { fetchImpl: okFetch() });
     expect(result.code).toBe(2);
     expect(result.err).toContain('仅用于文件模式');
   });
 });
 
-describe('interactive onboarding', () => {
-  it('selects a model, asks for the default language and saves preferences', async () => {
-    const result = await run([], {
-      tty: true,
-      interactiveOverride: true,
-      stdin: '/exit\n',
-      fetchImpl: okFetch(),
-      selectModelImpl: async () => 'chosen/model',
-      chooseTargetLanguage: async () => 'ja',
-    });
-    expect(result.code).toBe(0);
-    const prefs = await loadPreferences();
-    expect(prefs.model).toBe('chosen/model');
-    expect(prefs.targetLanguage).toBe('ja');
-    expect(prefs.onboarded).toBe(true);
-    expect(result.err).toContain('首次配置');
-  });
+describe('interactive fresh startup & model connectivity probing', () => {
+  it('probes models on startup, keeps only reachable models, and auto-selects the fastest', async () => {
+    const usedForTranslation: string[] = [];
+    const fetchImpl: FetchLike = async (url, init) => {
+      if (url.endsWith('/models')) {
+        return modelsResponse(['slow/model', 'broken/404', 'fast/model']);
+      }
+      const body = JSON.parse(String(init.body)) as { model: string; messages: { content: string }[] };
+      const userContent = body.messages[1]?.content ?? '';
+      if (userContent.includes('The weather is nice today')) {
+        if (body.model === 'broken/404') return jsonResponse({}, 404);
+        if (body.model === 'slow/model') {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          return chatResponse('今天天气很好。');
+        }
+        if (body.model === 'fast/model') {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          return chatResponse('今天天气很好。');
+        }
+      }
+      usedForTranslation.push(body.model);
+      return chatResponse('你好');
+    };
 
-  it('skips onboarding when already configured', async () => {
-    await withModel('stored/model');
-    let selected = 0;
-    const result = await run([], {
-      tty: true,
-      interactiveOverride: true,
-      stdin: '/exit\n',
-      fetchImpl: okFetch(),
-      selectModelImpl: async () => {
-        selected += 1;
-        return 'other/model';
-      },
-    });
-    expect(result.code).toBe(0);
-    expect(selected).toBe(0);
-    expect((await loadPreferences()).model).toBe('stored/model');
-  });
-
-  it('translates the first instruction then stays in the session', async () => {
-    await withModel();
     const result = await run(['Hello'], {
       tty: true,
       interactiveOverride: true,
-      stdin: '/exit\n',
-      fetchImpl: okFetch(),
+      stdin: '/status\n/exit\n',
+      fetchImpl,
+      probeConcurrency: 3,
     });
+
     expect(result.code).toBe(0);
+    expect(usedForTranslation).toEqual(['fast/model']);
     expect(result.out).toBe('你好\n');
+    expect(result.err).toContain('共 3 个模型，保留 2 个可连通模型');
+    expect(result.err).toContain('模型：fast/model');
+    expect(result.err).toContain('本次可连通模型：2 个模型');
+    expect(result.err).toContain('全新纯会话态');
+  });
+
+  it('probes project managed model on startup when NVIDIA_API_KEY is unset', async () => {
+    let probeCalls = 0;
+    const fetchImpl: FetchLike = async (_url, init) => {
+      const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
+      if ((body.messages[1]?.content ?? '').includes('The weather is nice today')) {
+        probeCalls += 1;
+        return chatResponse('今天天气很好。', 'stop', PROJECT_MODEL);
+      }
+      return chatResponse('你好', 'stop', PROJECT_MODEL);
+    };
+
+    const result = await run(['Hello'], {
+      tty: true,
+      interactiveOverride: true,
+      env: { NVIDIA_API_KEY: undefined },
+      stdin: '/exit\n',
+      fetchImpl,
+    });
+
+    expect(result.code).toBe(0);
+    expect(probeCalls).toBe(1);
+    expect(result.out).toBe('你好\n');
+    expect(result.err).toContain(`模型连通性正常：${PROJECT_MODEL}`);
+  });
+
+  it('fails startup when project online model is unreachable', async () => {
+    const result = await run([], {
+      tty: true,
+      interactiveOverride: true,
+      env: { NVIDIA_API_KEY: undefined },
+      stdin: '/exit\n',
+      fetchImpl: async () => jsonResponse({ ok: false }, 503),
+    });
+
+    expect(result.code).toBe(6);
+    expect(result.err).toContain('项目在线翻译模型当前不可连通');
+  });
+
+  it('clears screen, wipes legacy persisted state, and starts fresh on every launch', async () => {
+    await savePreferences({ ...DEFAULT_PREFERENCES, model: 'legacy/model', targetLanguage: 'ja', onboarded: true });
+    await mkdir(path.dirname(catalogCachePath()), { recursive: true });
+    await writeFile(catalogCachePath(), '{"fetchedAt":1,"models":[{"id":"legacy/model","ownedBy":"legacy"}]}', 'utf8');
+    await writeFile(probeCachePath(), '{"legacy/model":{"status":"verified","at":1}}', 'utf8');
+
+    const first = await run([], {
+      tty: true,
+      interactiveOverride: true,
+      stdinLines: ['以后默认翻译成英文', '再正式一点', '/status', '/exit'],
+      fetchImpl: okFetch('今天天气很好。'),
+    });
+
+    expect(first.code).toBe(0);
+    expect(first.err).toContain('\x1b[2J\x1b[3J\x1b[H');
+    expect(first.out).toBe('');
+    expect(existsSync(configPath())).toBe(false);
+    expect(existsSync(catalogCachePath())).toBe(false);
+    expect(existsSync(probeCachePath())).toBe(false);
+    expect(first.err).toContain('目标语言：英文');
+    expect(first.err).toContain('文体：正式');
+
+    // Second launch must start from completely fresh default state again (zh / neutral).
+    const second = await run([], {
+      tty: true,
+      interactiveOverride: true,
+      stdin: '/status\n/exit\n',
+      fetchImpl: okFetch('今天天气很好。'),
+    });
+
+    expect(second.code).toBe(0);
+    expect(second.err).toContain('目标语言：中文');
+    expect(second.err).toContain('文体：中性');
+    expect(second.err).toContain('会话上下文：0 轮');
+    expect(existsSync(configPath())).toBe(false);
+  });
+
+  it('honours an explicit reachable -m model and rejects an unreachable -m model', async () => {
+    const fetchImpl: FetchLike = async (url, init) => {
+      if (url.endsWith('/models')) return modelsResponse(['fast/m', 'slow/m', 'dead/m']);
+      const body = JSON.parse(String(init.body)) as { model: string };
+      if (body.model === 'dead/m') return jsonResponse({}, 404);
+      if (body.model === 'slow/m') {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        return chatResponse('今天天气很好。');
+      }
+      return chatResponse('今天天气很好。');
+    };
+
+    const ok = await run(['-m', 'slow/m'], {
+      tty: true,
+      interactiveOverride: true,
+      stdin: '/status\n/exit\n',
+      fetchImpl,
+    });
+    expect(ok.code).toBe(0);
+    expect(ok.err).toContain('模型：slow/m');
+
+    const bad = await run(['-m', 'dead/m'], {
+      tty: true,
+      interactiveOverride: true,
+      stdin: '/exit\n',
+      fetchImpl,
+    });
+    expect(bad.code).toBe(6);
+    expect(bad.err).toContain('指定模型 dead/m 当前不可连通');
+  });
+
+  it('exits with code 6 when no models are reachable and code 3 on 401 auth failure', async () => {
+    const noModels = await run([], {
+      tty: true,
+      interactiveOverride: true,
+      stdin: '/exit\n',
+      fetchImpl: async (url) => (url.endsWith('/models') ? modelsResponse(['a/m', 'b/m']) : jsonResponse({}, 404)),
+    });
+    expect(noModels.code).toBe(6);
+    expect(noModels.err).toContain('未检测到任何可连通模型');
+
+    const authFail = await run([], {
+      tty: true,
+      interactiveOverride: true,
+      stdin: '/exit\n',
+      fetchImpl: async (url) =>
+        url.endsWith('/models') ? modelsResponse(['a/m']) : new Response(`bad key ${KEY}`, { status: 401 }),
+    });
+    expect(authFail.code).toBe(3);
+    expect(authFail.err).not.toContain(KEY);
   });
 });

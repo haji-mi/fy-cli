@@ -35,9 +35,20 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
     translateFile: deps.translateFile,
   };
 
+  const currentModel = deps.session.prefs.model;
+  const [probeRecord, catalogInfo] = await Promise.all([
+    currentModel ? deps.commands.probes.get(currentModel) : Promise.resolve(null),
+    deps.commands.catalog.peek(),
+  ]);
+  const latencyText = probeRecord?.latencyMs !== undefined ? `（${probeRecord.latencyMs}ms）` : '';
+  const poolText = catalogInfo ? ` · 可用模型 ${catalogInfo.count} 个` : '';
+
   heading(io, 'fy · NVIDIA AI 翻译');
-  info(io, `模型：${deps.session.prefs.model ?? '未选择'} · 默认翻译成${languageLabel(deps.session.prefs.targetLanguage)}`);
-  dim(io, '输入 /help 查看帮助，/exit 退出');
+  info(
+    io,
+    `模型：${currentModel ?? '未选择'}${latencyText}${poolText} · 默认翻译成${languageLabel(deps.session.prefs.targetLanguage)}`,
+  );
+  dim(io, '全新会话状态 · 输入 /help 查看帮助，/model 切换可连通模型，/exit 退出');
   info(io, '');
 
   const rl = readline.createInterface({
@@ -120,6 +131,16 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
     }
 
     rl.on('line', (line) => {
+      if (line.trim().startsWith('/')) {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (buffer.length > 0) flush();
+        buffer.push(line);
+        flush();
+        return;
+      }
       buffer.push(line);
       scheduleFlush();
     });

@@ -66,6 +66,7 @@ describe('/status', () => {
     expect(text).toContain('日语');
     expect(text).toContain('保留变量名');
     expect(text).toContain('42 个模型');
+    expect(text).toContain('全新纯会话态');
     expect(text).toContain('NVIDIA_API_KEY');
     expect(ctx.selectModel).not.toHaveBeenCalled();
   });
