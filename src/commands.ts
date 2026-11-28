@@ -6,9 +6,19 @@ import {
   languageLabel,
 } from './languages.js';
 import { STATUS_LABELS, type ModelCatalog, type ProbeStore } from './models.js';
+import { PROVIDER_PRESETS } from './providers.js';
 import type { Session } from './session.js';
 import { executeSlashIntent, swapSessionDirection, type TurnContext } from './turn.js';
+import { printUninstallGuide } from './uninstall.js';
 import { dim, heading, info, success, warn, type IO } from './ui.js';
+
+export interface ActiveProviderInfo {
+  id: string;
+  name: string;
+  baseUrl: string;
+  hasKey: boolean;
+  requiresKey: boolean;
+}
 
 export interface CommandContext {
   io: IO;
@@ -18,7 +28,8 @@ export interface CommandContext {
   selectModel: (options?: { refresh?: boolean }) => Promise<string | null>;
   retestModel: () => Promise<unknown>;
   apiKeyPresent: boolean;
-  apiMode?: 'nvidia' | 'project';
+  getProvider?: () => ActiveProviderInfo;
+  switchProvider?: () => Promise<boolean>;
   savePrefs?: (prefs: Preferences) => Promise<void>;
   turnCtx?: TurnContext;
 }
@@ -45,18 +56,20 @@ const HELP_LINES = [
   '  /保留代码和变量名不翻译     添加保留规则',
   '',
   '系统命令：',
+  '  /provider         切换内置或自定义 OpenAI 兼容模型供应商（/provider list 查看列表）',
   '  /model            从本次可连通模型中搜索并切换',
   '  /model refresh    重新拉取并测试模型连通性（仅保留可连通模型）',
   '  /model test       重新测试当前模型连通性',
   '  /preset           列出文体预设',
   '  /preset <名称>    应用文体预设',
   '  /preset save <名称> 将当前文体保存为本次会话预设',
-  '  /status           查看模型、方向、文体与可连通模型状态',
+  '  /status           查看供应商、模型、方向、文体与可连通模型状态',
   '  /clear            清空当前会话上下文',
+  '  /uninstall        清理本地残留缓存并查看完整卸载方式',
   '  /help             显示本帮助',
   '  /exit             退出（Ctrl+D 同样退出）',
   '',
-  '隐私与状态：每次终端启动均为全新状态，不读写本地配置与模型缓存；原文会发送到翻译服务，个人 API Key 仅从环境变量读取。',
+  '隐私与状态：每次终端启动均为全新状态，不读写本地配置与模型缓存；原文仅发往你选择的供应商接口，API Key 不落盘。',
 ];
 
 function applyAutoPair(prefs: Preferences, firstCode: string, secondCode: string): void {
@@ -168,7 +181,13 @@ async function showStatus(ctx: CommandContext): Promise<void> {
   info(io, `文体：${describeStyle(prefs.style)}`);
   info(io, `保留规则：${prefs.preserve.length === 0 ? '无' : prefs.preserve.join('；')}`);
   info(io, `会话上下文：${session.turns.length} 轮（/clear 可清空）`);
-  info(io, `API：${ctx.apiMode === 'project' ? '项目在线翻译服务（密钥由服务端管理）' : ctx.apiKeyPresent ? 'NVIDIA API（NVIDIA_API_KEY）' : '未配置'}`);
+  const provider = ctx.getProvider?.();
+  if (provider) {
+    const keyStatus = provider.hasKey ? '已配置 API Key' : provider.requiresKey ? '未配置 API Key' : '免密钥';
+    info(io, `供应商：${provider.name}（${provider.baseUrl} · ${keyStatus}）`);
+  } else {
+    info(io, `API：${ctx.apiKeyPresent ? '已配置 API Key' : '未配置'}`);
+  }
   info(io, `本次可连通模型：${cached ? `${cached.count} 个模型 · ${new Date(cached.fetchedAt).toLocaleString()}` : '未检测'}`);
   dim(io, '会话状态：全新纯会话态（每次启动自动重置，不读写本地配置与缓存）');
 }
@@ -265,6 +284,29 @@ export async function handleSlashCommand(
       if (!selected) dim(ctx.io, '未更改模型。');
       return { exit: false };
     }
+
+    case '/provider':
+    case '/api': {
+      if (arg === 'list') {
+        heading(ctx.io, '支持的模型供应商（OpenAI 兼容）');
+        for (const preset of PROVIDER_PRESETS) {
+          const urlPart = preset.baseUrl ? preset.baseUrl : '自定义 Base URL';
+          info(ctx.io, `  ${preset.id.padEnd(12)} ${preset.name} · ${urlPart} · 环境变量 ${preset.envKey}`);
+        }
+        dim(ctx.io, '直接输入 /provider 可在当前会话中交互切换或自定义供应商。');
+        return { exit: false };
+      }
+      if (!ctx.switchProvider) {
+        warn(ctx.io, '当前上下文不支持交互切换供应商。');
+        return { exit: false };
+      }
+      await ctx.switchProvider();
+      return { exit: false };
+    }
+
+    case '/uninstall':
+      await printUninstallGuide(ctx.io, { cleanCache: true });
+      return { exit: false };
 
     default: {
       // Fall back to Chinese / natural-language slash directives (e.g. /汉译英, /英译汉, /中英互译, /再正式一点, /润色, /重译).

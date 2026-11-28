@@ -6,7 +6,7 @@ import { DEFAULT_PREFERENCES, savePreferences } from '../src/config.js';
 import { main } from '../src/cli.js';
 import type { FetchLike } from '../src/nvidia.js';
 import { catalogCachePath, configPath, probeCachePath } from '../src/paths.js';
-import { PROJECT_MODEL } from '../src/project.js';
+import type { ResolvedProvider } from '../src/providers.js';
 import { VERSION } from '../src/version.js';
 import { chatResponse, fakeStdin, jsonResponse, makeTmpDir, memoryStream, modelsResponse } from './helpers.js';
 
@@ -35,6 +35,7 @@ interface RunOptions {
   env?: Record<string, string | undefined>;
   interactiveOverride?: boolean;
   selectModelImpl?: () => Promise<string | null>;
+  promptProviderImpl?: () => Promise<ResolvedProvider | null>;
   chooseTargetLanguage?: () => Promise<string>;
   probeConcurrency?: number;
   probeTimeoutMs?: number;
@@ -57,6 +58,7 @@ async function run(args: string[], options: RunOptions = {}) {
     selectModelImpl: options.selectModelImpl
       ? async () => options.selectModelImpl?.() ?? null
       : undefined,
+    promptProviderImpl: options.promptProviderImpl ? async () => options.promptProviderImpl?.() ?? null : undefined,
     chooseTargetLanguage: options.chooseTargetLanguage,
     probeConcurrency: options.probeConcurrency,
     probeTimeoutMs: options.probeTimeoutMs,
@@ -97,6 +99,12 @@ describe('startup arguments', () => {
     expect(result.out).toContain('--to');
   });
 
+  it('prints uninstall guide without requiring a key', async () => {
+    const result = await run(['--uninstall'], { env: { NVIDIA_API_KEY: undefined } });
+    expect(result.code).toBe(0);
+    expect(result.err).toContain('npm uninstall -g @haji-mi/fy-ai-cli');
+  });
+
   it('rejects unknown options with the usage exit code', async () => {
     const result = await run(['--nope']);
     expect(result.code).toBe(2);
@@ -108,23 +116,51 @@ describe('startup arguments', () => {
   });
 });
 
-describe('missing configuration', () => {
-  it('uses the project API when no NVIDIA key is set', async () => {
-    let requestUrl = '';
-    let requestOrigin = '';
+describe('missing configuration & custom providers', () => {
+  it('requires user-configured provider or API key in non-interactive mode (no built-in proxy)', async () => {
     const result = await run(['-p', 'Hello'], {
       env: { NVIDIA_API_KEY: undefined },
+      fetchImpl: okFetch(),
+    });
+    expect(result.code).toBe(2);
+    expect(result.err).toContain('未配置 API Key 或模型供应商');
+  });
+
+  it('supports custom OpenAI-compatible provider via --provider custom --base-url --api-key', async () => {
+    let seenUrl = '';
+    let seenAuth = '';
+    const result = await run(
+      ['-p', 'Hello', '-m', 'my/model', '--provider', 'custom', '--base-url', 'https://gateway.example.com/v1', '--api-key', 'sk-custom-999'],
+      {
+        env: { NVIDIA_API_KEY: undefined },
+        fetchImpl: async (url, init) => {
+          seenUrl = url;
+          seenAuth = new Headers(init.headers).get('authorization') ?? '';
+          return chatResponse('你好');
+        },
+      },
+    );
+    expect(result.code).toBe(0);
+    expect(result.out).toBe('你好\n');
+    expect(seenUrl).toBe('https://gateway.example.com/v1/chat/completions');
+    expect(seenAuth).toBe('Bearer sk-custom-999');
+  });
+
+  it('supports local Ollama without an API key', async () => {
+    let seenUrl = '';
+    let seenAuth = '';
+    const result = await run(['-p', 'Hello', '-m', 'qwen2.5', '--provider', 'ollama'], {
+      env: { NVIDIA_API_KEY: undefined },
       fetchImpl: async (url, init) => {
-        requestUrl = url;
-        requestOrigin = new Headers(init.headers).get('origin') ?? '';
+        seenUrl = url;
+        seenAuth = new Headers(init.headers).get('authorization') ?? '';
         return chatResponse('你好');
       },
     });
     expect(result.code).toBe(0);
     expect(result.out).toBe('你好\n');
-    expect(result.err).toBe('');
-    expect(requestUrl).toContain('/api/cli/chat');
-    expect(requestOrigin).toBe('https://fy-translator-rotsdrhw6bt.qoder.zone');
+    expect(seenUrl).toBe('http://127.0.0.1:11434/v1/chat/completions');
+    expect(seenAuth).toBe('');
   });
 
   it('asks for a model in direct -p mode when -m is omitted even if legacy config exists', async () => {
@@ -471,47 +507,66 @@ describe('interactive fresh startup & model connectivity probing', () => {
     expect(result.err).toContain('全新纯会话态');
   });
 
-  it('probes project managed model on startup when NVIDIA_API_KEY is unset', async () => {
-    let probeCalls = 0;
-    const fetchImpl: FetchLike = async (_url, init) => {
-      const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
-      const userText = body.messages[1]?.content ?? '';
-      if (userText.includes('The weather is nice today')) {
-        probeCalls += 1;
-        return chatResponse('今天天气很好。', 'stop', PROJECT_MODEL);
-      }
-      if (userText.includes('今天天气很好，我想喝一杯茶。')) {
-        probeCalls += 1;
-        return chatResponse('The weather is nice today.', 'stop', PROJECT_MODEL);
-      }
-      return chatResponse('你好', 'stop', PROJECT_MODEL);
-    };
-
+  it('prompts for custom provider on interactive startup when no env key is set and allows /provider switching', async () => {
+    const requestedUrls: string[] = [];
+    let promptCount = 0;
     const result = await run(['Hello'], {
       tty: true,
       interactiveOverride: true,
       env: { NVIDIA_API_KEY: undefined },
-      stdin: '/exit\n',
-      fetchImpl,
+      stdinLines: ['/provider', '/uninstall', '/exit'],
+      promptProviderImpl: async () => {
+        promptCount += 1;
+        return promptCount === 1
+          ? {
+              id: 'custom',
+              name: '自定义供应商',
+              baseUrl: 'https://first.example.com/v1',
+              apiKey: 'sk-first',
+              requiresKey: false,
+              envKey: 'FY_API_KEY',
+            }
+          : {
+              id: 'deepseek',
+              name: 'DeepSeek',
+              baseUrl: 'https://api.deepseek.com/v1',
+              apiKey: 'sk-second',
+              requiresKey: true,
+              envKey: 'DEEPSEEK_API_KEY',
+            };
+      },
+      fetchImpl: async (url, init) => {
+        requestedUrls.push(url);
+        if (url.endsWith('/models')) {
+          return modelsResponse(url.includes('deepseek') ? ['deepseek-chat'] : ['custom/model']);
+        }
+        const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
+        const userText = body.messages[1]?.content ?? '';
+        if (userText.includes('今天天气很好，我想喝一杯茶。')) return chatResponse('The weather is nice today.');
+        return chatResponse('你好');
+      },
     });
 
     expect(result.code).toBe(0);
-    expect(probeCalls).toBe(2);
+    expect(promptCount).toBe(2);
     expect(result.out).toBe('你好\n');
-    expect(result.err).toContain(`模型连通性正常：${PROJECT_MODEL}`);
+    expect(requestedUrls.some((u) => u.startsWith('https://first.example.com/v1'))).toBe(true);
+    expect(requestedUrls.some((u) => u.startsWith('https://api.deepseek.com/v1'))).toBe(true);
+    expect(result.err).toContain('已切换供应商为 DeepSeek');
+    expect(result.err).toContain('npm uninstall -g @haji-mi/fy-ai-cli');
   });
 
-  it('fails startup when project online model is unreachable', async () => {
+  it('exits with code 2 when interactive provider configuration is cancelled', async () => {
     const result = await run([], {
       tty: true,
       interactiveOverride: true,
       env: { NVIDIA_API_KEY: undefined },
-      stdin: '/exit\n',
-      fetchImpl: async () => jsonResponse({ ok: false }, 503),
+      promptProviderImpl: async () => null,
+      fetchImpl: okFetch(),
     });
 
-    expect(result.code).toBe(6);
-    expect(result.err).toContain('项目在线翻译模型当前不可连通');
+    expect(result.code).toBe(2);
+    expect(result.err).toContain('未完成供应商配置');
   });
 
   it('clears screen, wipes legacy persisted state, and starts fresh on every launch', async () => {
@@ -625,7 +680,7 @@ describe('interactive fresh startup & model connectivity probing', () => {
       fetchImpl: async (url) => (url.endsWith('/models') ? modelsResponse(['a/m', 'b/m']) : jsonResponse({}, 404)),
     });
     expect(noModels.code).toBe(6);
-    expect(noModels.err).toContain('未检测到任何可连通模型');
+    expect(noModels.err).toContain('检测到任何可连通模型');
 
     const authFail = await run([], {
       tty: true,

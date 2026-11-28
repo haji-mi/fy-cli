@@ -64,14 +64,20 @@ afterAll(async () => {
   await tmp.cleanup();
 });
 
-function runCli(args: string[], options: { stdin?: string; key?: string | null } = {}) {
+function runCli(args: string[], options: { stdin?: string; key?: string | null; baseUrl?: string | null } = {}) {
   return new Promise<{ code: number; out: string; err: string }>((resolve, reject) => {
     const child = spawn(process.execPath, [bin, ...args], {
       env: {
         ...process.env,
         NVIDIA_API_KEY: options.key === null ? '' : (options.key ?? 'nvapi-e2e-test-key'),
-        FY_CLI_BASE_URL: baseUrl,
-        FY_CLI_PROJECT_API_URL: `${baseUrl}/api/cli/chat`,
+        DEEPSEEK_API_KEY: '',
+        OPENAI_API_KEY: '',
+        SILICONFLOW_API_KEY: '',
+        OPENROUTER_API_KEY: '',
+        FY_API_KEY: '',
+        FY_PROVIDER: '',
+        FY_BASE_URL: '',
+        FY_CLI_BASE_URL: options.baseUrl === null ? '' : (options.baseUrl ?? baseUrl),
         FY_CLI_HOME: tmp.dir,
         NO_COLOR: '1',
       },
@@ -123,15 +129,16 @@ describe.skipIf(!built)('packaged CLI end-to-end', () => {
     expect(body?.messages?.[0]?.content).toContain('日语');
   });
 
-  it('uses the project API when the key is missing', async () => {
-    state.status = 200;
-    state.text = '你好';
-    state.requests.length = 0;
-    const result = await runCli(['-p', 'Hello', '-m', 'test/model'], { key: null });
+  it('requires user-configured API key or provider when no key is set', async () => {
+    const result = await runCli(['-p', 'Hello', '-m', 'test/model'], { key: null, baseUrl: null });
+    expect(result.code).toBe(2);
+    expect(result.err).toContain('未配置 API Key');
+  });
+
+  it('prints uninstall instructions via --uninstall without requiring a key', async () => {
+    const result = await runCli(['--uninstall'], { key: null, baseUrl: null });
     expect(result.code).toBe(0);
-    expect(result.out).toBe('你好\n');
-    expect(result.err).toBe('');
-    expect(state.requests.at(-1)?.route).toContain('/api/cli/chat');
+    expect(result.err).toContain('npm uninstall -g @haji-mi/fy-ai-cli');
   });
 
   it('exits 3 on auth failure and never leaks the key', async () => {

@@ -65,7 +65,7 @@ describe('REPL basics', () => {
     const h = harness(fetchImpl);
     h.input.write('Hello, how are you?\n');
     await vi.waitFor(() => expect(h.stdout.text()).toBe('你好\n'));
-    expect(h.stderr.text()).toContain('fy · NVIDIA AI 翻译');
+    expect(h.stderr.text()).toContain('fy · AI 翻译');
     expect(calls).toHaveLength(1);
     h.input.write('/exit\n');
     expect(await h.done).toBe(0);

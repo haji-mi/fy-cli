@@ -67,7 +67,7 @@ describe('/status', () => {
     expect(text).toContain('保留变量名');
     expect(text).toContain('42 个模型');
     expect(text).toContain('全新纯会话态');
-    expect(text).toContain('NVIDIA_API_KEY');
+    expect(text).toContain('已配置 API Key');
     expect(ctx.selectModel).not.toHaveBeenCalled();
   });
 
@@ -208,5 +208,20 @@ describe('/to, /lang and /swap', () => {
     expect(stderr.text()).toContain('中文 → 英文');
     expect(stderr.text()).toContain('英文 → 中文');
     expect(stderr.text()).toContain('中英自动互译');
+  });
+
+  it('lists providers via /provider list, invokes switchProvider via /provider, and shows uninstall guide via /uninstall', async () => {
+    const switchProvider = vi.fn(async () => true);
+    const { ctx, stderr } = makeContext({ switchProvider });
+
+    await handleSlashCommand('/provider list', ctx);
+    expect(stderr.text()).toContain('deepseek');
+    expect(stderr.text()).toContain('custom');
+
+    await handleSlashCommand('/provider', ctx);
+    expect(switchProvider).toHaveBeenCalledOnce();
+
+    await handleSlashCommand('/uninstall', ctx);
+    expect(stderr.text()).toContain('npm uninstall -g @haji-mi/fy-ai-cli');
   });
 });

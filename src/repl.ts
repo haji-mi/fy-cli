@@ -53,9 +53,10 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
     deps.session.prefs.autoPair,
   );
 
-  heading(io, 'fy · NVIDIA AI 翻译');
+  const providerName = commandCtx.getProvider?.().name;
+  heading(io, providerName ? `fy · AI 翻译（${providerName}）` : 'fy · AI 翻译');
   info(io, `模型：${currentModel ?? '未选择'}${latencyText}${poolText} · 当前方向：${directionText}`);
-  dim(io, '全新会话状态 · 不带 / 直接翻译，加 / 下指令（如 /汉译英、/英译汉、/中英互译、/再正式一点、/润色、/help）');
+  dim(io, '全新会话状态 · 不带 / 直接翻译，加 / 下指令（/汉译英、/英译汉、/中英互译、/provider、/uninstall、/help）');
   sessionDivider(io);
   info(io, '');
 

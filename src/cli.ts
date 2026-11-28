@@ -20,8 +20,12 @@ import {
   ProbeStore,
   assertModelSelected,
 } from './models.js';
-import { DEFAULT_BASE_URL, NvidiaClient, type FetchLike, type ModelClient } from './nvidia.js';
-import { PROJECT_API_URL, PROJECT_MODEL, ProjectClient } from './project.js';
+import { NvidiaClient, type FetchLike, type ModelClient } from './nvidia.js';
+import {
+  promptProviderConfig,
+  resolveProviderConfig,
+  type ResolvedProvider,
+} from './providers.js';
 import { formatQualitySummary } from './quality.js';
 import { reportError } from './report.js';
 import { runRepl } from './repl.js';
@@ -29,8 +33,9 @@ import { probeAndFilterModels, retestCurrentModel, selectModel, type SelectorDep
 import { Session } from './session.js';
 import { TranslationService } from './translate.js';
 import { resolveEffectivePrefs } from './turn.js';
+import { printUninstallGuide } from './uninstall.js';
 import { VERSION } from './version.js';
-import { clearScreen, createIO, dim, info, warn, type IO } from './ui.js';
+import { clearScreen, createIO, dim, info, success, warn, type IO } from './ui.js';
 import type { CommandContext } from './commands.js';
 
 export interface CliDeps {
@@ -42,6 +47,7 @@ export interface CliDeps {
   fetchImpl?: FetchLike;
   interactiveOverride?: boolean;
   selectModelImpl?: (deps: SelectorDeps, options?: { refresh?: boolean }) => Promise<string | null>;
+  promptProviderImpl?: (io: IO, options?: { headingText?: string }) => Promise<ResolvedProvider | null>;
   chooseTargetLanguage?: (current: string) => Promise<string>;
   probeConcurrency?: number;
   probeTimeoutMs?: number;
@@ -52,9 +58,12 @@ interface CliOptions {
   to?: string;
   from?: string;
   model?: string;
+  provider?: string;
   baseUrl?: string;
+  apiKey?: string;
   timeout?: string;
   refreshModels?: boolean;
+  uninstall?: boolean;
   input?: string;
   output?: string;
   glossary?: string;
@@ -124,16 +133,19 @@ function buildProgram(io: IO): Command {
   const program = new Command();
   program
     .name('fy')
-    .description('会话式 AI 翻译工具（NVIDIA Build / NIM）')
+    .description('会话式 AI 翻译命令行工具（支持自定义任意 OpenAI 兼容供应商）')
     .version(VERSION, '-V, --version', '显示版本号')
     .argument('[instruction...]', '首条指令或待翻译文本')
     .option('-p, --print', '非交互模式：输出译文后退出，适合脚本与管道')
     .option('-t, --to <language>', '目标语言（名称或代码，如 日语 / ja）')
     .option('-f, --from <language>', '源语言（默认自动识别，可用 auto）')
     .option('-m, --model <id>', '指定模型 ID')
-    .option('--base-url <url>', 'API 基地址（默认使用项目在线 API）')
+    .option('--provider <name>', '模型供应商：nvidia / deepseek / openai / siliconflow / openrouter / ollama / custom')
+    .option('--base-url <url>', '自定义 OpenAI 兼容 API 基地址（Base URL）')
+    .option('--api-key <key>', '本次使用的 API Key（不落盘；建议优先通过环境变量配置）')
     .option('--timeout <ms>', '单次请求超时毫秒数（默认 120000）')
     .option('--refresh-models', '兼容选项（交互启动默认实时拉取并检测可连通模型）')
+    .option('--uninstall', '清理本地残留缓存并显示完整卸载方法')
     .option('-i, --input <file>', '输入文件（也可用 @文件路径）')
     .option('-o, --output <file>', '输出文件（默认另存为 <原名>.<目标语言><扩展名>）')
     .option('--glossary <file>', '术语表 JSON 文件')
@@ -229,6 +241,35 @@ function applySettingsIntent(
     default:
       return { prefs, message: '', persist: false, needsContext: false };
   }
+}
+
+function createClientsForProvider(
+  provider: ResolvedProvider,
+  io: IO,
+  deps: CliDeps,
+  timeoutMs: number,
+  probeTimeoutMs: number,
+): { client: ModelClient; probeClient: ModelClient } {
+  const allowEmptyKey = !provider.requiresKey;
+  const client = new NvidiaClient({
+    apiKey: provider.apiKey,
+    baseUrl: provider.baseUrl,
+    providerName: provider.name,
+    allowEmptyKey,
+    fetchImpl: deps.fetchImpl,
+    timeoutMs,
+    onRetry: (event) => dim(io, `第 ${event.attempt} 次重试（${event.delayMs}ms 后）：${event.reason}`),
+  });
+  const probeClient = new NvidiaClient({
+    apiKey: provider.apiKey,
+    baseUrl: provider.baseUrl,
+    providerName: provider.name,
+    allowEmptyKey,
+    fetchImpl: deps.fetchImpl,
+    timeoutMs: probeTimeoutMs,
+    retry: { maxRetries: 0 },
+  });
+  return { client, probeClient };
 }
 
 async function runFileTranslation(
@@ -327,7 +368,7 @@ async function runPrintMode(
       settingsMessage = applied.message;
       if (applied.needsContext && !stdinText.trim()) {
         throw new FyError('usage', '非交互模式没有可修改的会话上下文', {
-          hint: '直接提供待翻译文本，例如 fy -p "Hello" -t zh。',
+          hint: '直接提供待翻译文本，例如 fy -p "Hello" -t zh -m <模型ID>。',
         });
       }
     }
@@ -339,7 +380,7 @@ async function runPrintMode(
       return 0;
     }
     throw new FyError('usage', '没有可翻译的输入', {
-      hint: '用法：fy -p "待翻译文本"，或 echo "Hello" | fy -p -t zh。',
+      hint: '用法：fy -p "待翻译文本" -m <模型ID>，或 echo "Hello" | fy -p -t zh -m <模型ID>。',
     });
   }
 
@@ -361,8 +402,10 @@ export async function main(deps: CliDeps): Promise<number> {
   const stdoutIsTTY = Boolean((deps.stdout as { isTTY?: boolean }).isTTY);
   const interactive = deps.interactiveOverride ?? (stdinIsTTY && stdoutIsTTY);
   const io = createIO(deps.stdout, deps.stderr, interactive);
-  const apiKey = (deps.env.NVIDIA_API_KEY ?? '').trim();
-  const projectMode = !apiKey;
+  const secrets: string[] = [];
+  const registerSecret = (key: string): void => {
+    if (key && !secrets.includes(key)) secrets.push(key);
+  };
 
   let options: CliOptions;
   let instruction: string;
@@ -373,8 +416,13 @@ export async function main(deps: CliDeps): Promise<number> {
     instruction = program.args.join(' ').trim();
   } catch (error) {
     if (error instanceof CommanderError) return error.exitCode === 0 ? 0 : 2;
-    reportError(io, error, [apiKey]);
+    reportError(io, error, secrets);
     return exitCodeFor(error);
+  }
+
+  if (options.uninstall) {
+    await printUninstallGuide(io, { cleanCache: true });
+    return 0;
   }
 
   try {
@@ -394,32 +442,31 @@ export async function main(deps: CliDeps): Promise<number> {
     }
     if (options.glossary) prefs.glossary = mergeGlossary(prefs.glossary ?? {}, await loadGlossary(options.glossary));
     if (options.review) prefs.review = true;
-    if (projectMode) {
-      prefs.model = PROJECT_MODEL;
-      prefs.onboarded = true;
-    }
 
     const printMode = Boolean(options.print) || !stdinIsTTY || Boolean(options.input);
     const timeoutMs = parseTimeout(options.timeout ?? deps.env.FY_CLI_TIMEOUT_MS);
-    const baseUrl = projectMode
-      ? options.baseUrl ?? deps.env.FY_CLI_PROJECT_API_URL ?? PROJECT_API_URL
-      : options.baseUrl ?? deps.env.FY_CLI_BASE_URL ?? DEFAULT_BASE_URL;
+    const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
+    const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
 
-    const client: ModelClient = projectMode
-      ? new ProjectClient({
-          baseUrl,
-          fetchImpl: deps.fetchImpl,
-          timeoutMs,
-        })
-      : new NvidiaClient({
-          apiKey,
-          baseUrl,
-          fetchImpl: deps.fetchImpl,
-          timeoutMs,
-          onRetry: (event) => dim(io, `第 ${event.attempt} 次重试（${event.delayMs}ms 后）：${event.reason}`),
+    let activeProvider = resolveProviderConfig(
+      {
+        provider: options.provider,
+        baseUrl: options.baseUrl,
+        apiKey: options.apiKey,
+      },
+      deps.env,
+    );
+    if (activeProvider?.apiKey) registerSecret(activeProvider.apiKey);
+
+    if (printMode) {
+      if (!activeProvider) {
+        throw new FyError('config', '未配置 API Key 或模型供应商', {
+          hint: '请设置环境变量（如 NVIDIA_API_KEY / DEEPSEEK_API_KEY / OPENAI_API_KEY，或自定义 FY_BASE_URL + FY_API_KEY），或直接运行 fy 进入交互式配置。',
         });
-
-    if (printMode) return await runPrintMode(io, deps, prefs, client, instruction, options);
+      }
+      const { client } = createClientsForProvider(activeProvider, io, deps, timeoutMs, probeTimeoutMs);
+      return await runPrintMode(io, deps, prefs, client, instruction, options);
+    }
 
     // 交互拉起默认进入「中⇄英」自动互译，若命令行显式指定了 -t 或 -f 则尊重显式方向。
     if (!options.to && !options.from) {
@@ -430,29 +477,35 @@ export async function main(deps: CliDeps): Promise<number> {
     clearScreen(io);
     await clearPersistedState();
 
-    const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
-    const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
-    const probeClient: ModelClient = projectMode
-      ? new ProjectClient({
-          baseUrl,
-          fetchImpl: deps.fetchImpl,
-          timeoutMs: probeTimeoutMs,
-        })
-      : new NvidiaClient({
-          apiKey,
-          baseUrl,
-          fetchImpl: deps.fetchImpl,
-          timeoutMs: probeTimeoutMs,
-          retry: { maxRetries: 0 },
+    const promptProviderFn = deps.promptProviderImpl ?? promptProviderConfig;
+    if (!activeProvider) {
+      activeProvider = await promptProviderFn(io);
+      if (!activeProvider) {
+        throw new FyError('config', '未完成供应商配置', {
+          hint: '重新运行 fy 选择或自定义供应商，或先设置环境变量（如 NVIDIA_API_KEY / DEEPSEEK_API_KEY / FY_BASE_URL + FY_API_KEY）。',
         });
+      }
+      if (activeProvider.apiKey) registerSecret(activeProvider.apiKey);
+    }
 
-    const catalog = new ModelCatalog(client, { persist: false });
+    let currentProvider: ResolvedProvider = activeProvider;
+    let clients = createClientsForProvider(currentProvider, io, deps, timeoutMs, probeTimeoutMs);
+    const dynamicClient: ModelClient = {
+      listModels: (signal) => clients.client.listModels(signal),
+      chat: (request, signal) => clients.client.chat(request, signal),
+    };
+    const dynamicProbeClient: ModelClient = {
+      listModels: (signal) => clients.probeClient.listModels(signal),
+      chat: (request, signal) => clients.probeClient.chat(request, signal),
+    };
+
+    const catalog = new ModelCatalog(dynamicClient, { persist: false });
     const probes = new ProbeStore({ persist: false });
     const savePrefs = async (_next: Preferences): Promise<void> => {};
     const selectorDeps: SelectorDeps = {
       io,
-      client,
-      probeClient,
+      client: dynamicClient,
+      probeClient: dynamicProbeClient,
       catalog,
       probes,
       prefs,
@@ -462,36 +515,37 @@ export async function main(deps: CliDeps): Promise<number> {
       probeTimeoutMs,
     };
 
-    const probeAbort = new AbortController();
-    const onProbeSigint = (): void => {
-      probeAbort.abort();
+    const runStartupProbe = async (targetExplicitModel: string | null) => {
+      const probeAbort = new AbortController();
+      const onProbeSigint = (): void => {
+        probeAbort.abort();
+      };
+      process.on('SIGINT', onProbeSigint);
+      try {
+        return await probeAndFilterModels(selectorDeps, {
+          signal: probeAbort.signal,
+          extraModels: targetExplicitModel ? [targetExplicitModel] : undefined,
+        });
+      } finally {
+        process.removeListener('SIGINT', onProbeSigint);
+      }
     };
-    process.on('SIGINT', onProbeSigint);
-    let discovery;
-    try {
-      discovery = await probeAndFilterModels(selectorDeps, {
-        signal: probeAbort.signal,
-        extraModels: !projectMode && explicitModel ? [explicitModel] : undefined,
-      });
-    } finally {
-      process.removeListener('SIGINT', onProbeSigint);
-    }
+
+    const discovery = await runStartupProbe(explicitModel);
 
     if (discovery.reachable.length === 0) {
       if (discovery.authError) {
         throw new FyError('auth', discovery.authError, {
           status: 401,
-          hint: 'API Key 无效或已过期。请重新设置环境变量 NVIDIA_API_KEY。',
+          hint: `API Key 无效或已过期。请检查 ${currentProvider.name} 的密钥配置（${currentProvider.envKey}）。`,
         });
       }
-      throw new FyError('model', projectMode ? '项目在线翻译模型当前不可连通' : '未检测到任何可连通模型', {
-        hint: projectMode
-          ? '请检查网络连接后重试，或设置 NVIDIA_API_KEY 直连 NVIDIA Build。'
-          : '请检查网络连接、代理设置或 NVIDIA_API_KEY 权限后重试。',
+      throw new FyError('model', `未从 ${currentProvider.name} 检测到任何可连通模型`, {
+        hint: '请检查网络连接、代理设置、Base URL 或 API Key 权限后重试。',
       });
     }
 
-    if (!projectMode && explicitModel) {
+    if (explicitModel) {
       const matched = discovery.reachable.find((entry) => entry.model.id === explicitModel);
       if (!matched) {
         const failed = discovery.records[explicitModel];
@@ -518,20 +572,64 @@ export async function main(deps: CliDeps): Promise<number> {
       probes,
       selectModel: (selectOptions) => selectModelFn(selectorDeps, selectOptions),
       retestModel: () => retestCurrentModel(selectorDeps),
-      apiKeyPresent: !projectMode,
-      apiMode: projectMode ? 'project' : 'nvidia',
+      apiKeyPresent: Boolean(currentProvider.apiKey),
+      getProvider: () => ({
+        id: currentProvider.id,
+        name: currentProvider.name,
+        baseUrl: currentProvider.baseUrl,
+        hasKey: Boolean(currentProvider.apiKey),
+        requiresKey: currentProvider.requiresKey,
+      }),
+      switchProvider: async () => {
+        const nextProvider = await promptProviderFn(io, { headingText: 'fy · 切换或自定义模型供应商' });
+        if (!nextProvider) {
+          dim(io, '已取消切换供应商。');
+          return false;
+        }
+        if (nextProvider.apiKey) registerSecret(nextProvider.apiKey);
+        const prevProvider = currentProvider;
+        const prevClients = clients;
+        const prevModels = catalog.current();
+        const prevRecords = await probes.all();
+
+        currentProvider = nextProvider;
+        clients = createClientsForProvider(nextProvider, io, deps, timeoutMs, probeTimeoutMs);
+        try {
+          const nextDiscovery = await runStartupProbe(null);
+          if (nextDiscovery.reachable.length === 0) {
+            warn(io, `未从 ${nextProvider.name} 检测到可连通模型，已保持原供应商（${prevProvider.name}）。`);
+            currentProvider = prevProvider;
+            clients = prevClients;
+            catalog.setModels(prevModels);
+            await probes.replaceAll(prevRecords);
+            return false;
+          }
+          const fastest = nextDiscovery.reachable[0]?.model.id ?? null;
+          session.prefs.model = fastest;
+          success(io, `已切换供应商为 ${nextProvider.name}，当前模型：${fastest ?? '未选择'}`);
+          return true;
+        } catch (error) {
+          currentProvider = prevProvider;
+          clients = prevClients;
+          catalog.setModels(prevModels);
+          await probes.replaceAll(prevRecords);
+          reportError(io, error, secrets);
+          warn(io, `切换供应商失败，已恢复原供应商（${prevProvider.name}）。`);
+          return false;
+        }
+      },
       savePrefs,
     };
 
     return await runRepl({
       io,
       session,
-      service: new TranslationService(client),
+      service: new TranslationService(dynamicClient),
       commands,
       savePrefs,
       input: deps.stdin,
       initialText: instruction || undefined,
-      secrets: apiKey ? [apiKey] : [],
+      secrets,
       translateFile: async (refs, fileInstruction, signal) => {
         if (refs.length > 1) {
           throw new FyError('usage', '一次只能翻译一个文件', { hint: '请逐个文件运行 fy。' });
@@ -546,11 +644,11 @@ export async function main(deps: CliDeps): Promise<number> {
           const applied = applySettingsIntent(session.prefs, fileInstruction);
           Object.assign(session.prefs, applied.prefs);
         }
-        await runFileTranslation(io, deps, session.prefs, client, refs[0].path, options, signal);
+        await runFileTranslation(io, deps, session.prefs, dynamicClient, refs[0].path, options, signal);
       },
     });
   } catch (error) {
-    reportError(io, error, [apiKey]);
+    reportError(io, error, secrets);
     return exitCodeFor(error);
   }
 }
