@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { NvidiaClient } from '../src/nvidia.js';
 import {
@@ -6,6 +7,7 @@ import {
   ModelCatalog,
   ProbeStore,
   assertModelSelected,
+  discoverReachableModels,
   probeModel,
   searchModels,
 } from '../src/models.js';
@@ -196,5 +198,119 @@ describe('assertModelSelected', () => {
   it('throws a config error when no model is chosen', () => {
     expect(() => assertModelSelected(null)).toThrowError(/尚未选择模型/);
     expect(assertModelSelected('m')).toBe('m');
+  });
+});
+
+describe('in-memory catalog and probe store', () => {
+  it('keeps ModelCatalog strictly in memory when persist is false', async () => {
+    const file = path.join(tmp.dir, 'models.json');
+    const client = makeClient(async () => modelsResponse(['a/fast', 'b/slow']));
+    const catalog = new ModelCatalog(client, { file, persist: false });
+
+    const loaded = await catalog.load();
+    expect(loaded.models.map((m) => m.id)).toEqual(['a/fast', 'b/slow']);
+    expect(existsSync(file)).toBe(false);
+
+    catalog.setModels([{ id: 'a/fast', ownedBy: 'a' }], 1234);
+    expect(catalog.current().map((m) => m.id)).toEqual(['a/fast']);
+    expect(await catalog.peek()).toEqual({ fetchedAt: 1234, count: 1 });
+
+    catalog.removeModel('a/fast');
+    expect(catalog.current()).toEqual([]);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it('keeps ProbeStore strictly in memory when persist is false', async () => {
+    const file = path.join(tmp.dir, 'probes.json');
+    const store = new ProbeStore({ file, persist: false });
+    await store.set('m1', { status: 'verified', at: 1, latencyMs: 50 });
+    await store.set('m2', { status: 'invalid', at: 2 });
+    expect(existsSync(file)).toBe(false);
+
+    await store.replaceAll({ m1: { status: 'verified', at: 1, latencyMs: 50 } });
+    expect(Object.keys(await store.all())).toEqual(['m1']);
+    await store.delete('m1');
+    expect(await store.get('m1')).toBeNull();
+    expect(existsSync(file)).toBe(false);
+  });
+});
+
+describe('discoverReachableModels', () => {
+  it('probes catalog concurrently, keeps only reachable models, and sorts by latency', async () => {
+    const client = makeClient(async (url, init) => {
+      if (url.endsWith('/models')) {
+        return modelsResponse(['slow/model', 'broken/404', 'fast/model', 'wrong-lang/model']);
+      }
+      const body = JSON.parse(String(init.body)) as { model: string };
+      if (body.model === 'slow/model') {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return chatResponse('今天天气很好。');
+      }
+      if (body.model === 'fast/model') {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return chatResponse('今天天气很好。');
+      }
+      if (body.model === 'broken/404') {
+        return jsonResponse({}, 404);
+      }
+      return chatResponse('The weather is nice today.');
+    });
+
+    const progressEvents: number[] = [];
+    const result = await discoverReachableModels(client, 'zh', {
+      concurrency: 4,
+      onProgress: (p) => progressEvents.push(p.completed),
+    });
+
+    expect(result.total).toBe(4);
+    expect(result.reachable.map((entry) => entry.model.id)).toEqual(['fast/model', 'slow/model']);
+    expect(result.unreachableCount).toBe(2);
+    expect(progressEvents).toEqual([1, 2, 3, 4]);
+    expect(result.authError).toBeUndefined();
+  });
+
+  it('includes extraModels even if absent from /models', async () => {
+    const client = makeClient(async (url, init) => {
+      if (url.endsWith('/models')) return modelsResponse(['broken/model']);
+      const body = JSON.parse(String(init.body)) as { model: string };
+      if (body.model === 'custom/model') return chatResponse('你好世界');
+      return jsonResponse({}, 404);
+    });
+
+    const result = await discoverReachableModels(client, 'zh', { extraModels: ['custom/model'] });
+    expect(result.total).toBe(2);
+    expect(result.reachable.map((entry) => entry.model.id)).toEqual(['custom/model']);
+  });
+
+  it('marks hanging models as unavailable when probe timeout expires', async () => {
+    const client = makeClient(async (url, init) => {
+      if (url.endsWith('/models')) return modelsResponse(['hang/model', 'ok/model']);
+      const body = JSON.parse(String(init.body)) as { model: string };
+      if (body.model === 'hang/model') {
+        return new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+      }
+      return chatResponse('今天天气很好。');
+    });
+
+    const result = await discoverReachableModels(client, 'zh', { timeoutMs: 40, concurrency: 2 });
+    expect(result.reachable.map((entry) => entry.model.id)).toEqual(['ok/model']);
+    expect(result.records['hang/model']?.status).toBe('unavailable');
+    expect(result.records['hang/model']?.errorCode).toBe('timeout');
+  });
+
+  it('short-circuits remaining probes on 401 auth failure', async () => {
+    let chatCalls = 0;
+    const client = makeClient(async (url) => {
+      if (url.endsWith('/models')) return modelsResponse(['m1', 'm2', 'm3', 'm4', 'm5']);
+      chatCalls += 1;
+      return jsonResponse({ error: 'unauthorized' }, 401);
+    });
+
+    const result = await discoverReachableModels(client, 'zh', { concurrency: 1 });
+    expect(result.reachable).toEqual([]);
+    expect(result.authError).toBeTruthy();
+    expect(chatCalls).toBe(1);
   });
 });

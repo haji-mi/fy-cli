@@ -59,6 +59,11 @@ export function heading(io: IO, text: string): void {
   io.stderr.write(`${paint(io, 'bold', text)}\n`);
 }
 
+export function clearScreen(io: IO): void {
+  if (!io.isTTY) return;
+  io.stderr.write(`${ESC}[2J${ESC}[3J${ESC}[H`);
+}
+
 export function emitTranslation(io: IO, text: string): void {
   io.stdout.write(`${text}\n`);
 }

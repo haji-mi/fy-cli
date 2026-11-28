@@ -1,8 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { DEFAULT_PREFERENCES, loadPreferences, normalizePreferences, resolveStylePreset, savePreferences, describeStyle } from '../src/config.js';
-import { configPath } from '../src/paths.js';
+import {
+  DEFAULT_PREFERENCES,
+  clearPersistedState,
+  createFreshPreferences,
+  describeStyle,
+  loadPreferences,
+  normalizePreferences,
+  resolveStylePreset,
+  savePreferences,
+} from '../src/config.js';
+import { catalogCachePath, configPath, probeCachePath } from '../src/paths.js';
 import { makeTmpDir } from './helpers.js';
 
 let tmp: { dir: string; cleanup: () => Promise<void> };
@@ -109,5 +119,41 @@ describe('describeStyle', () => {
   it('summarizes register, literalness and extra rules', () => {
     expect(describeStyle({ register: 'formal', literalness: 'literal', extra: ['简洁'] })).toBe('正式 · 偏直译 · 简洁');
     expect(describeStyle({ register: 'neutral', literalness: 'balanced', extra: [] })).toBe('中性');
+  });
+});
+
+describe('fresh session state helpers', () => {
+  it('creates isolated default preferences on each call', () => {
+    const first = createFreshPreferences();
+    first.targetLanguage = 'ja';
+    first.style.extra.push('仅本次');
+    first.preserve.push('变量名');
+    if (first.glossary) first.glossary.API = '接口';
+
+    const second = createFreshPreferences();
+    expect(second).toEqual(DEFAULT_PREFERENCES);
+    expect(second.style.extra).toEqual([]);
+    expect(second.preserve).toEqual([]);
+    expect(second.glossary).toEqual({});
+  });
+
+  it('clears persisted config, model catalog and probe caches safely', async () => {
+    await savePreferences({ ...DEFAULT_PREFERENCES, model: 'old/model', targetLanguage: 'en', onboarded: true });
+    await mkdir(path.dirname(catalogCachePath()), { recursive: true });
+    await writeFile(catalogCachePath(), '{"fetchedAt":1,"models":[]}', 'utf8');
+    await writeFile(probeCachePath(), '{"old/model":{"status":"verified","at":1}}', 'utf8');
+
+    expect(existsSync(configPath())).toBe(true);
+    expect(existsSync(catalogCachePath())).toBe(true);
+    expect(existsSync(probeCachePath())).toBe(true);
+
+    await clearPersistedState();
+
+    expect(existsSync(configPath())).toBe(false);
+    expect(existsSync(catalogCachePath())).toBe(false);
+    expect(existsSync(probeCachePath())).toBe(false);
+
+    // Calling again when files do not exist succeeds silently.
+    await expect(clearPersistedState()).resolves.toBeUndefined();
   });
 });

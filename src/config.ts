@@ -1,4 +1,5 @@
-import { configPath } from './paths.js';
+import { rm } from 'node:fs/promises';
+import { catalogCachePath, configPath, probeCachePath } from './paths.js';
 import { readJson, writeJsonAtomic } from './jsonStore.js';
 import { findLanguage } from './languages.js';
 
@@ -122,6 +123,32 @@ export function resolveStylePreset(prefs: Preferences, name: string): Style | nu
   if (custom) return { ...custom, extra: [...custom.extra] };
   const builtin = STYLE_PRESETS[name];
   return builtin ? { ...builtin, extra: [...builtin.extra] } : null;
+}
+
+export function createFreshPreferences(): Preferences {
+  return {
+    model: null,
+    targetLanguage: DEFAULT_PREFERENCES.targetLanguage,
+    sourceLanguage: DEFAULT_PREFERENCES.sourceLanguage,
+    style: {
+      register: DEFAULT_STYLE.register,
+      literalness: DEFAULT_STYLE.literalness,
+      extra: [...DEFAULT_STYLE.extra],
+    },
+    preserve: [],
+    onboarded: false,
+    glossary: {},
+    presets: {},
+    review: false,
+  };
+}
+
+export async function clearPersistedState(): Promise<void> {
+  await Promise.all([
+    rm(configPath(), { force: true }).catch(() => {}),
+    rm(catalogCachePath(), { force: true }).catch(() => {}),
+    rm(probeCachePath(), { force: true }).catch(() => {}),
+  ]);
 }
 
 export async function loadPreferences(file: string = configPath()): Promise<Preferences> {
