@@ -61,6 +61,118 @@ describe('routeIntent · language switching', () => {
     });
   });
 
+  it('recognizes natural Chinese/English pair switching without translating the instruction', () => {
+    for (const phrase of [
+      '汉译英',
+      '中译英',
+      '汉翻英',
+      '中翻英',
+      '中转英',
+      '中->英',
+      'zh->en',
+      'Chinese to English',
+      '切换汉译英',
+      '切换成中译英',
+      '我想汉译英',
+      '现在帮我切换成汉译英',
+      '把中文翻译成英文',
+      '中文翻英文',
+      '汉译英模式',
+      '可以帮我切到汉译英吗',
+    ]) {
+      expect(routeIntent(phrase), phrase).toMatchObject({
+        kind: 'set_target',
+        persist: false,
+        source: { code: 'zh' },
+        language: { code: 'en' },
+      });
+    }
+
+    for (const phrase of [
+      '英译汉',
+      '英译中',
+      '英翻汉',
+      '英翻中',
+      '英转中',
+      'en->zh',
+      'English to Chinese',
+      '切回英译汉',
+      '我要英译汉',
+      '改成英译汉吧',
+      '把英文翻译成中文',
+      '英文翻中文',
+    ]) {
+      expect(routeIntent(phrase), phrase).toMatchObject({
+        kind: 'set_target',
+        persist: false,
+        source: { code: 'en' },
+        language: { code: 'zh' },
+      });
+    }
+  });
+
+  it('recognizes flexible single-target switch phrases', () => {
+    expect(routeIntent('切到英文')).toMatchObject({ kind: 'set_target', language: { code: 'en' } });
+    expect(routeIntent('切回中文')).toMatchObject({ kind: 'set_target', language: { code: 'zh' } });
+    expect(routeIntent('现在切换成日语')).toMatchObject({ kind: 'set_target', language: { code: 'ja' } });
+    expect(routeIntent('我要英文')).toMatchObject({ kind: 'set_target', language: { code: 'en' } });
+  });
+
+  it('supports inline pair direction with payload', () => {
+    expect(routeIntent('汉译英：今天天气真好')).toEqual({
+      kind: 'translate',
+      text: '今天天气真好',
+      sourceLanguage: 'zh',
+      targetLanguage: 'en',
+    });
+    expect(routeIntent('英译汉: Hello world')).toEqual({
+      kind: 'translate',
+      text: 'Hello world',
+      sourceLanguage: 'en',
+      targetLanguage: 'zh',
+    });
+  });
+
+  it('recognizes bidirectional auto-translation and swap commands', () => {
+    expect(routeIntent('中英互译')).toMatchObject({
+      kind: 'set_auto_pair',
+      pair: [{ code: 'zh' }, { code: 'en' }],
+    });
+    expect(routeIntent('开启自动互译')).toMatchObject({
+      kind: 'set_auto_pair',
+      pair: [{ code: 'zh' }, { code: 'en' }],
+    });
+    expect(routeIntent('切回自动')).toMatchObject({
+      kind: 'set_auto_pair',
+      pair: [{ code: 'zh' }, { code: 'en' }],
+    });
+    expect(routeIntent('中日互译')).toMatchObject({
+      kind: 'set_auto_pair',
+      pair: [{ code: 'zh' }, { code: 'ja' }],
+    });
+    expect(routeIntent('zh<->en')).toMatchObject({
+      kind: 'set_auto_pair',
+      pair: [{ code: 'zh' }, { code: 'en' }],
+    });
+
+    for (const phrase of ['反过来', '对调', '互换语言', '切换方向', '换个方向', 'swap']) {
+      expect(routeIntent(phrase), phrase).toEqual({ kind: 'swap_languages' });
+    }
+  });
+
+  it('does not hijack ordinary sentences mentioning languages or auto', () => {
+    for (const text of [
+      '自动',
+      '智能',
+      '这本书主要讲了汉译英的常见技巧，适合大学生阅读。',
+      'This course covers Chinese to English translation techniques.',
+      '中国的冬天非常冷。',
+      '我想学习英语。',
+    ]) {
+      expect(routeIntent(text).kind, text).toBe('translate');
+    }
+  });
+
   it('sets source language', () => {
     expect(routeIntent('源语言是日语')).toMatchObject({ kind: 'set_source', language: { code: 'ja' } });
     expect(routeIntent('源语言设为自动')).toMatchObject({ kind: 'set_source', language: null });

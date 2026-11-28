@@ -16,6 +16,7 @@ export interface Preferences {
   model: string | null;
   targetLanguage: string;
   sourceLanguage: string;
+  autoPair?: [string, string] | null;
   style: Style;
   preserve: string[];
   onboarded: boolean;
@@ -38,6 +39,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   model: null,
   targetLanguage: 'zh',
   sourceLanguage: 'auto',
+  autoPair: null,
   style: DEFAULT_STYLE,
   preserve: [],
   onboarded: false,
@@ -103,12 +105,21 @@ function normalizePresets(value: unknown): Record<string, Style> {
   return out;
 }
 
+function normalizeAutoPair(value: unknown): [string, string] | null {
+  if (!Array.isArray(value) || value.length !== 2) return null;
+  const first = findLanguage(String(value[0] ?? ''))?.code;
+  const second = findLanguage(String(value[1] ?? ''))?.code;
+  if (!first || !second || first === second) return null;
+  return [first, second];
+}
+
 export function normalizePreferences(raw: unknown): Preferences {
   const source = (raw ?? {}) as Record<string, unknown>;
   return {
     model: asString(source.model),
     targetLanguage: normalizeLanguage(source.targetLanguage, DEFAULT_PREFERENCES.targetLanguage),
     sourceLanguage: normalizeLanguage(source.sourceLanguage, 'auto'),
+    autoPair: normalizeAutoPair(source.autoPair),
     style: normalizeStyle(source.style),
     preserve: normalizeStringList(source.preserve, MAX_PRESERVE_RULES),
     onboarded: source.onboarded === true,
@@ -130,6 +141,7 @@ export function createFreshPreferences(): Preferences {
     model: null,
     targetLanguage: DEFAULT_PREFERENCES.targetLanguage,
     sourceLanguage: DEFAULT_PREFERENCES.sourceLanguage,
+    autoPair: null,
     style: {
       register: DEFAULT_STYLE.register,
       literalness: DEFAULT_STYLE.literalness,
