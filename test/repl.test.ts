@@ -50,7 +50,10 @@ function harness(fetchImpl: FetchLike, prefs: Partial<Preferences> = {}, transla
 function bodies(): { calls: Record<string, unknown>[]; fetchImpl: FetchLike } {
   const calls: Record<string, unknown>[] = [];
   const fetchImpl: FetchLike = async (_url, init) => {
-    calls.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+    const parsed = JSON.parse(String(init.body)) as Record<string, unknown>;
+    calls.push(parsed);
+    const system = ((parsed.messages as { content: string }[])?.[0]?.content ?? '');
+    if (system.includes('翻译成 英文 (English, en)')) return chatResponse('Hello');
     return chatResponse('你好');
   };
   return { calls, fetchImpl };

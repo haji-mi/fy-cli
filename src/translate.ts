@@ -1,7 +1,14 @@
 import { FyError } from './errors.js';
 import type { ChatClient, ChatResult } from './nvidia.js';
 import type { Preferences } from './config.js';
-import { buildRevisionMessages, buildReviewMessages, buildTranslationMessages, maxTokensFor } from './prompts.js';
+import { countScriptChars, matchesScript, scriptOf } from './languages.js';
+import {
+  buildCorrectionMessages,
+  buildReviewMessages,
+  buildRevisionMessages,
+  buildTranslationMessages,
+  maxTokensFor,
+} from './prompts.js';
 
 export interface CleanResult {
   text: string;
@@ -95,6 +102,85 @@ function projectTone(prefs: Preferences): string {
   return 'neutral';
 }
 
+const NON_TRANSLATABLE_ONLY =
+  /^(?:https?:\/\/\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:[a-zA-Z]:\\|\/)[\S]+|\{\{[^}]+\}\}|\{[^}]+\}|FYPROTECT\w*Y|[\d\s.,:;!?+\-*/=()[\]{}<>#%$@^&_~|`'"\\]+)$/i;
+
+function hasTranslatableLetters(text: string): boolean {
+  return (
+    matchesScript(text, 'cjk') ||
+    matchesScript(text, 'kana') ||
+    matchesScript(text, 'hangul') ||
+    matchesScript(text, 'cyrillic') ||
+    matchesScript(text, 'arabic') ||
+    matchesScript(text, 'thai') ||
+    matchesScript(text, 'devanagari') ||
+    matchesScript(text, 'latin')
+  );
+}
+
+/**
+ * Checks whether a model output appears untranslated (verbatim echo or wrong script for targetLanguage).
+ * Returns a short Chinese reason string when a correction retry should be attempted, or null if acceptable.
+ */
+export function detectUntranslatedReason(
+  source: string,
+  translated: string,
+  targetLanguage: string,
+): string | null {
+  const src = source.trim();
+  const out = translated.trim();
+  if (!src || !out) return null;
+  if (NON_TRANSLATABLE_ONLY.test(src) || !hasTranslatableLetters(src)) return null;
+
+  const targetScript = scriptOf(targetLanguage);
+  if (!targetScript) return null;
+
+  const echoed = src.toLowerCase() === out.toLowerCase();
+
+  if (targetScript === 'latin') {
+    const srcHasNonLatin =
+      matchesScript(src, 'cjk') ||
+      matchesScript(src, 'kana') ||
+      matchesScript(src, 'hangul') ||
+      matchesScript(src, 'cyrillic') ||
+      matchesScript(src, 'arabic') ||
+      matchesScript(src, 'thai') ||
+      matchesScript(src, 'devanagari');
+    if (srcHasNonLatin) {
+      if (echoed) return '译文原样照抄了源语言原文';
+      if (!matchesScript(out, 'latin')) return '译文不包含目标语言拉丁字母';
+      const outCjk = countScriptChars(out, 'cjk');
+      const outLatin = countScriptChars(out, 'latin');
+      if (outCjk > 0 && outCjk * 2 > outLatin) return '译文仍以中文为主，未完整翻译成目标语言';
+    }
+    return null;
+  }
+
+  if (targetScript === 'cjk') {
+    const srcHasOther =
+      matchesScript(src, 'latin') ||
+      matchesScript(src, 'kana') ||
+      matchesScript(src, 'hangul') ||
+      matchesScript(src, 'cyrillic') ||
+      matchesScript(src, 'arabic') ||
+      matchesScript(src, 'thai') ||
+      matchesScript(src, 'devanagari');
+    if (srcHasOther) {
+      if (echoed) return '译文原样照抄了源语言原文';
+      if (!matchesScript(out, 'cjk')) return '译文不包含中文字符';
+    }
+    return null;
+  }
+
+  if (echoed && !matchesScript(src, targetScript)) {
+    return '译文原样照抄了源语言原文';
+  }
+  if (!matchesScript(out, targetScript)) {
+    return '译文未遵循目标语言文字体系';
+  }
+  return null;
+}
+
 export class TranslationService {
   private readonly client: ChatClient;
 
@@ -103,19 +189,48 @@ export class TranslationService {
   }
 
   async translate(text: string, prefs: Preferences, signal?: AbortSignal): Promise<TranslationOutcome> {
+    const maxTokens = maxTokensFor(text);
+    const tone = projectTone(prefs);
     const result = await this.client.chat(
       {
         model: prefs.model as string,
         messages: buildTranslationMessages(prefs, text),
         temperature: 0.2,
         top_p: 0.7,
-        max_tokens: maxTokensFor(text),
+        max_tokens: maxTokens,
         targetLanguage: prefs.targetLanguage,
-        tone: projectTone(prefs),
+        tone,
       },
       signal,
     );
-    return toOutcome(result, text);
+    const outcome = toOutcome(result, text);
+    const issue = detectUntranslatedReason(text, outcome.text, prefs.targetLanguage);
+    if (!issue) return outcome;
+
+    // One automatic corrective retry when the model echoed the source or answered in the wrong script.
+    const retryResult = await this.client.chat(
+      {
+        model: prefs.model as string,
+        messages: buildCorrectionMessages(prefs, text, outcome.text, issue),
+        temperature: 0.35,
+        top_p: 0.8,
+        max_tokens: maxTokens,
+        targetLanguage: prefs.targetLanguage,
+        tone,
+      },
+      signal,
+    );
+    const retried = toOutcome(retryResult, text);
+    const stillBad = detectUntranslatedReason(text, retried.text, prefs.targetLanguage);
+    if (!stillBad) return retried;
+
+    return {
+      ...retried,
+      warnings: [
+        ...retried.warnings,
+        `译文可能未成功转换为目标语言（${stillBad}），可用 /重译 或 /model 切换模型。`,
+      ],
+    };
   }
 
   async review(

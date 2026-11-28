@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { FyError } from '../src/errors.js';
 import { DEFAULT_PREFERENCES } from '../src/config.js';
 import { NvidiaClient } from '../src/nvidia.js';
-import { TranslationService, cleanTranslation, stripTranslationDecorations } from '../src/translate.js';
+import {
+  TranslationService,
+  cleanTranslation,
+  detectUntranslatedReason,
+  stripTranslationDecorations,
+} from '../src/translate.js';
 import { SOURCE_OPEN } from '../src/prompts.js';
 import { chatResponse, recordingSleep } from './helpers.js';
 
@@ -112,5 +117,68 @@ describe('TranslationService', () => {
     const messages = body.messages as { content: string }[];
     expect(messages[1]?.content).toContain('<instruction>\n再正式一点\n</instruction>');
     expect(messages[1]?.content).toContain('<previous_translation>\n你好\n</previous_translation>');
+  });
+
+  it('retries with corrective instructions when model echoes short slang/onomatopoeia verbatim', async () => {
+    let calls = 0;
+    const client = new NvidiaClient({
+      apiKey: 'nvapi-test-key',
+      fetchImpl: async () => {
+        calls += 1;
+        return chatResponse(calls === 1 ? '哈哈' : 'haha');
+      },
+    });
+    const zhToEn = await new TranslationService(client).translate('哈哈', {
+      ...DEFAULT_PREFERENCES,
+      model: 'm',
+      sourceLanguage: 'zh',
+      targetLanguage: 'en',
+    });
+    expect(calls).toBe(2);
+    expect(zhToEn.text).toBe('haha');
+    expect(zhToEn.warnings).toEqual([]);
+
+    calls = 0;
+    const client2 = new NvidiaClient({
+      apiKey: 'nvapi-test-key',
+      fetchImpl: async () => {
+        calls += 1;
+        return chatResponse(calls === 1 ? 'mua' : '么么哒');
+      },
+    });
+    const enToZh = await new TranslationService(client2).translate('mua', {
+      ...DEFAULT_PREFERENCES,
+      model: 'm',
+      sourceLanguage: 'en',
+      targetLanguage: 'zh',
+    });
+    expect(calls).toBe(2);
+    expect(enToZh.text).toBe('么么哒');
+    expect(enToZh.warnings).toEqual([]);
+  });
+
+  it('adds a clear warning if the model still echoes after the corrective retry', async () => {
+    let calls = 0;
+    const client = new NvidiaClient({
+      apiKey: 'nvapi-test-key',
+      fetchImpl: async () => {
+        calls += 1;
+        return chatResponse('哈哈');
+      },
+    });
+    const outcome = await new TranslationService(client).translate('哈哈', {
+      ...DEFAULT_PREFERENCES,
+      model: 'm',
+      sourceLanguage: 'zh',
+      targetLanguage: 'en',
+    });
+    expect(calls).toBe(2);
+    expect(outcome.warnings.join()).toContain('未成功转换');
+  });
+
+  it('does not trigger retry for non-translatable tokens like URLs or numbers', () => {
+    expect(detectUntranslatedReason('https://example.com', 'https://example.com', 'zh')).toBeNull();
+    expect(detectUntranslatedReason('12345', '12345', 'en')).toBeNull();
+    expect(detectUntranslatedReason('{{token}}', '{{token}}', 'zh')).toBeNull();
   });
 });
