@@ -79,7 +79,7 @@ npm install -g https://github.com/haji-mi/fy-cli/archive/refs/heads/master.tar.g
 fy --version
 ```
 
-看到版本号（如 `0.5.0`）即表示安装成功！
+看到版本号（如 `0.6.0`）即表示安装成功！
 
 ### 安装常见小白排坑
 
@@ -185,9 +185,10 @@ source ~/.zshrc
 
 直接输入 `fy` 启动：
 - 每次启动均为**全新纯会话态**：自动清屏、清理遗留旧缓存，不沿用历史状态；
-- 启动时自动并发测试模型连通性（默认「中⇄英」模式会执行双向复核，自动淘汰不可用或只会单向回显的模型），只保留可连通模型并自动选用最快的进入会话；
+- 启动时自动跳过非对话模型（embedding / audio / image / guard 等），优先并发探测主流对话模型并执行双向复核；配置 `FY_MODEL` 或 `-m` 时直连探测单模型实现秒开；
+- 交互会话支持 **SSE 实时流式输出**、**斜杠命令 Tab 自动补全**、**`"""` 多行输入模式** 与 **跨段滑动上下文**（自动参考最近 2 轮以保持术语和人名一致）；
 - **黄金交互规则**：
-  - **不带 `/`**（除 `@文件路径` 外）：**一律直接当作待翻译正文**，绝不和内容冲突；
+  - **不带 `/`**（除独立 `@文件路径` 外）：**一律直接当作待翻译正文**，正文里的 `@alice`、`@Component`、`@scope/pkg` 等均不会被误判；
   - **以 `/` 开头**：给程序下指令。
 
 ```text
@@ -238,6 +239,10 @@ Chinese to English
 | `/provider` / `/provider list` | 切换内置或自定义 OpenAI 兼容供应商 / 查看预设列表 |
 | `/model` / `/model refresh` / `/model test` | 从本次可连通模型中切换 / 全量重测 / 重测当前模型 |
 | `/preset` / `/preset <名称>` / `/preset save <名称>` | 列出、应用或保存本次会话文体预设 |
+| `/copy` / `/cp` | 复制最新一条译文到系统剪贴板 |
+| `/context [on\|off]` | 查看或开关跨段滑动上下文（默认开启，携带最近 2 轮参考） |
+| `/file <路径> [方向指令]` | 显式翻译本地文件（如 `/file README.md /翻译成英文`） |
+| `"""`（单独一行） | 进入/提交多行输入模式（可安全粘贴含 `/` 开头的多行正文） |
 | `/status` | 查看供应商、模型、方向、文体与可连通模型数量 |
 | `/clear` | 清空当前会话上下文 |
 | `/uninstall` | 清理本地残留缓存并查看完整卸载方式 |
@@ -252,10 +257,16 @@ fy -p "Hello, world" -t zh -m deepseek-chat
 # 管道模式
 echo "Hello, world" | fy -p -t zh -m deepseek-chat
 
-# 翻译文件（默认另存为 README.en.md，不覆盖原文件）
+# 剪贴板直连（读取剪贴板翻译，输出并自动写回剪贴板）
+fy --clip -m deepseek-chat
+
+# 翻译文件（默认另存为 README.en.md，自动保护代码块/URL/HTML/LaTeX 公式与 Frontmatter）
 fy -i README.md -t en -m deepseek-chat
 
-# 进阶：术语表 + 正式文体 + 二次审校 + 质量报告 + 断点续跑
+# 双语对照导出（生成 paper.bilingual.zh.md，原文引用块 + 译文交替排版）
+fy -i paper.md -t zh -m deepseek-chat --bilingual
+
+# 进阶：术语表 + 正式文体 + 分片二次审校 + 质量报告 + 断点续跑
 fy @doc.md -o doc.en.md -m deepseek-chat --glossary glossary.json --preset formal --review --report report.json
 fy -i long.txt -m deepseek-chat --concurrency 3 --chunk-chars 4000 --resume
 ```
@@ -266,25 +277,27 @@ fy -i long.txt -m deepseek-chat --concurrency 3 --chunk-chars 4000 --resume
 | --- | --- |
 | `--provider <name>` | 指定供应商：`nvidia` / `deepseek` / `openai` / `siliconflow` / `openrouter` / `ollama` / `custom` |
 | `--base-url <url>` | 指定自定义 OpenAI 兼容 API 基地址 |
-| `--api-key <key>` | 单次传入 API Key（不落盘；推荐用环境变量） |
-| `-m, --model <id>` | 指定模型 ID |
+| `--api-key <key>` | 单次传入 API Key（不落盘；注意命令行参数可能留在 Shell 历史，建议优先使用环境变量） |
+| `-m, --model <id>` | 指定模型 ID（也可配 `FY_MODEL` 实现直连秒开） |
 | `-t, --to <language>` | 目标语言（如 `日语` / `ja` / `en` / `zh`） |
 | `-f, --from <language>` | 源语言（默认 `auto`） |
 | `-p, --print` | 非交互模式，输出译文后退出 |
-| `-i, --input <file>` | 输入文件（也可用 `@文件路径`） |
-| `-o, --output <file>` | 输出文件（默认 `<原名>.<目标语言><扩展名>`） |
+| `--clip` | 读取系统剪贴板文本翻译，输出并自动写回剪贴板 |
+| `-i, --input <file>` | 输入文件（也可用 `@文件路径` 或会话内 `/file <路径>`） |
+| `-o, --output <file>` | 输出文件（默认 `<原名>.<目标语言><扩展名>`；双语模式为 `<原名>.bilingual.<目标语言><扩展名>`） |
 | `--glossary <file>` | 术语表 JSON 文件 |
 | `--preset <name>` | 文体预设：`formal` / `casual` / `literal` / `natural` / `concise` |
 | `--concurrency <n>` | 文件翻译并发数（1–8，默认 3） |
 | `--chunk-chars <n>` | 长文本分片字符预算（默认 4000） |
 | `--resume` | 从检查点断点续跑 |
-| `--review` | 翻译完成后进行二次审校 |
+| `--review` | 翻译完成后进行二次审校（多片文档自动分片审校防截断） |
+| `--bilingual` | 文件模式输出双语对照 Markdown |
 | `--report <file>` | 输出 JSON 质量报告 |
 | `--overwrite` | 允许覆盖已存在的输出文件 |
 | `--timeout <ms>` | 单次请求超时毫秒数（默认 `120000`） |
 | `--uninstall` | 清理本地残留缓存并显示完整卸载方式 |
 
-可选环境变量：`FY_PROVIDER`、`FY_BASE_URL`、`FY_API_KEY`、`FY_CLI_TIMEOUT_MS`、`FY_CLI_PROBE_TIMEOUT_MS`（启动单模型探测超时，默认 `10000`）、`FY_CLI_PROBE_CONCURRENCY`（启动探测并发数，1–16，默认 `6`）、`NO_COLOR=1`。
+可选环境变量：`FY_PROVIDER`、`FY_BASE_URL`、`FY_API_KEY`、`FY_MODEL`（锁定默认模型并启用交互秒开）、`FY_TO`、`FY_PRESET`、`FY_GLOSSARY`、`FY_CLI_TIMEOUT_MS`、`FY_CLI_PROBE_TIMEOUT_MS`（启动单模型探测超时，默认 `10000`）、`FY_CLI_PROBE_CONCURRENCY`（启动探测并发数，1–16，默认 `6`）、`FY_CLI_PROBE_LIMIT`（启动最多探测候选模型数，默认 `24`，设 `0` 为全量探测）、`NO_COLOR=1`。
 
 ---
 
