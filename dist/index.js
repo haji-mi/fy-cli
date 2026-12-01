@@ -3,6 +3,182 @@
 // src/cli.ts
 import { Command, CommanderError } from "commander";
 
+// src/clipboard.ts
+import { spawn } from "child_process";
+
+// src/errors.ts
+var EXIT_CODES = {
+  usage: 2,
+  config: 2,
+  auth: 3,
+  forbidden: 3,
+  rate_limit: 4,
+  network: 5,
+  timeout: 5,
+  not_found: 6,
+  model: 6,
+  api: 7,
+  empty_response: 7,
+  aborted: 130
+};
+var RETRYABLE = /* @__PURE__ */ new Set(["rate_limit", "network", "timeout"]);
+var FyError = class extends Error {
+  code;
+  hint;
+  status;
+  retryable;
+  constructor(code2, message, options = {}) {
+    super(message, options.cause !== void 0 ? { cause: options.cause } : void 0);
+    this.name = "FyError";
+    this.code = code2;
+    this.hint = options.hint;
+    this.status = options.status;
+    this.retryable = options.retryable ?? RETRYABLE.has(code2);
+  }
+  get exitCode() {
+    return EXIT_CODES[this.code];
+  }
+};
+function isFyError(error) {
+  return error instanceof FyError;
+}
+function exitCodeFor(error) {
+  if (isFyError(error)) return error.exitCode;
+  return 1;
+}
+function errorCodeForStatus(status) {
+  if (status === 401) return "auth";
+  if (status === 403) return "forbidden";
+  if (status === 404) return "not_found";
+  if (status === 429) return "rate_limit";
+  if (status >= 500) return "api";
+  return "api";
+}
+function hintForStatus(status, context = {}) {
+  const provider = context.providerName?.trim() || "NVIDIA";
+  const envKey = context.envKey?.trim() || "NVIDIA_API_KEY";
+  switch (status) {
+    case 400:
+    case 422:
+      return "\u8BF7\u6C42\u88AB\u63A5\u53E3\u62D2\u7EDD\uFF0C\u53EF\u80FD\u662F\u6A21\u578B\u4E0D\u652F\u6301\u8BE5\u53C2\u6570\u6216\u8F93\u5165\u8FC7\u957F\uFF1B\u53EF\u7528 /model \u6362\u4E00\u4E2A\u6A21\u578B\u3002";
+    case 401:
+      return `API Key \u65E0\u6548\u6216\u5DF2\u8FC7\u671F\u3002\u8BF7\u68C0\u67E5\u5E76\u91CD\u65B0\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF ${envKey}\uFF0C\u6216\u7528 /provider \u5207\u6362\u4F9B\u5E94\u5546\u3002`;
+    case 403:
+      return `\u5F53\u524D\u8D26\u53F7\u65E0\u6743\u8C03\u7528\u8BE5\u6A21\u578B\u3002\u8BF7\u5728 ${provider} \u786E\u8BA4\u6743\u9650\uFF0C\u6216\u7528 /model \u6362\u6A21\u578B\u3002`;
+    case 404:
+      return "\u6A21\u578B\u4E0D\u5B58\u5728\u6216\u5DF2\u4E0B\u7EBF\u3002\u8BF7\u8FD0\u884C /model \u91CD\u65B0\u9009\u62E9\u3002";
+    case 429:
+      return "\u89E6\u53D1\u9650\u6D41\u3002\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u51CF\u5C11\u5E76\u53D1/\u66F4\u6362\u6A21\u578B\u3002";
+    default:
+      if (status >= 500) return `${provider} \u670D\u52A1\u7AEF\u5F02\u5E38\uFF0C\u5DF2\u81EA\u52A8\u91CD\u8BD5\uFF1B\u7A0D\u540E\u518D\u8BD5\u6216\u66F4\u6362\u6A21\u578B\u3002`;
+      return void 0;
+  }
+}
+
+// src/clipboard.ts
+function runClipboardCommand(command, args, input2) {
+  return new Promise((resolve2, reject) => {
+    const child = spawn(command, args, { windowsHide: true });
+    const outChunks = [];
+    const errChunks = [];
+    child.stdout?.on("data", (chunk) => outChunks.push(Buffer.from(chunk)));
+    child.stderr?.on("data", (chunk) => errChunks.push(Buffer.from(chunk)));
+    child.on("error", (error) => reject(error));
+    child.on("close", (code2) => {
+      const stdout = Buffer.concat(outChunks).toString("utf8");
+      const stderr = Buffer.concat(errChunks).toString("utf8");
+      if (code2 === 0) resolve2({ stdout, stderr });
+      else reject(new Error(stderr.trim() || `${command} exited with code ${code2 ?? "unknown"}`));
+    });
+    if (input2 !== void 0) {
+      child.stdin?.end(input2, "utf8");
+    } else {
+      child.stdin?.end();
+    }
+  });
+}
+async function tryCommands(candidates, input2) {
+  let lastError;
+  for (const { cmd, args } of candidates) {
+    try {
+      const result = await runClipboardCommand(cmd, args, input2);
+      return result.stdout;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError ?? new Error("No clipboard command available");
+}
+async function writeClipboard(text, platform = process.platform) {
+  try {
+    if (platform === "win32") {
+      await tryCommands(
+        [
+          {
+            cmd: "powershell",
+            args: [
+              "-NoProfile",
+              "-NonInteractive",
+              "-Command",
+              "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $text = [Console]::In.ReadToEnd(); Set-Clipboard -Value $text"
+            ]
+          },
+          { cmd: "clip", args: [] }
+        ],
+        text
+      );
+      return;
+    }
+    if (platform === "darwin") {
+      await tryCommands([{ cmd: "pbcopy", args: [] }], text);
+      return;
+    }
+    await tryCommands(
+      [
+        { cmd: "wl-copy", args: [] },
+        { cmd: "xclip", args: ["-selection", "clipboard"] },
+        { cmd: "xsel", args: ["--clipboard", "--input"] }
+      ],
+      text
+    );
+  } catch (error) {
+    throw new FyError("config", "\u5199\u5165\u7CFB\u7EDF\u526A\u8D34\u677F\u5931\u8D25", {
+      hint: platform === "linux" ? "\u8BF7\u786E\u8BA4\u5DF2\u5B89\u88C5 wl-copy\uFF08Wayland\uFF09\u6216 xclip / xsel\uFF08X11\uFF09\u3002" : "\u8BF7\u786E\u8BA4\u5F53\u524D\u7EC8\u7AEF\u73AF\u5883\u5141\u8BB8\u8BBF\u95EE\u7CFB\u7EDF\u526A\u8D34\u677F\u3002",
+      cause: error
+    });
+  }
+}
+async function readClipboard(platform = process.platform) {
+  try {
+    if (platform === "win32") {
+      return await tryCommands([
+        {
+          cmd: "powershell",
+          args: [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw"
+          ]
+        }
+      ]);
+    }
+    if (platform === "darwin") {
+      return await tryCommands([{ cmd: "pbpaste", args: [] }]);
+    }
+    return await tryCommands([
+      { cmd: "wl-paste", args: ["--no-newline"] },
+      { cmd: "xclip", args: ["-selection", "clipboard", "-o"] },
+      { cmd: "xsel", args: ["--clipboard", "--output"] }
+    ]);
+  } catch (error) {
+    throw new FyError("config", "\u8BFB\u53D6\u7CFB\u7EDF\u526A\u8D34\u677F\u5931\u8D25", {
+      hint: platform === "linux" ? "\u8BF7\u786E\u8BA4\u5DF2\u5B89\u88C5 wl-paste\uFF08Wayland\uFF09\u6216 xclip / xsel\uFF08X11\uFF09\u3002" : "\u8BF7\u786E\u8BA4\u526A\u8D34\u677F\u4E2D\u6709\u6587\u672C\u5185\u5BB9\uFF0C\u4E14\u5F53\u524D\u73AF\u5883\u5141\u8BB8\u8BBF\u95EE\u7CFB\u7EDF\u526A\u8D34\u677F\u3002",
+      cause: error
+    });
+  }
+}
+
 // src/config.ts
 import { rm } from "fs/promises";
 
@@ -395,7 +571,8 @@ var DEFAULT_PREFERENCES = {
   onboarded: false,
   glossary: {},
   presets: {},
-  review: false
+  review: false,
+  contextWindow: true
 };
 function resolveStylePreset(prefs, name) {
   const custom = prefs.presets?.[name];
@@ -418,7 +595,8 @@ function createFreshPreferences() {
     onboarded: false,
     glossary: {},
     presets: {},
-    review: false
+    review: false,
+    contextWindow: true
   };
 }
 async function clearPersistedState() {
@@ -440,73 +618,6 @@ function describeStyle(style) {
   return parts.join(" \xB7 ");
 }
 
-// src/errors.ts
-var EXIT_CODES = {
-  usage: 2,
-  config: 2,
-  auth: 3,
-  forbidden: 3,
-  rate_limit: 4,
-  network: 5,
-  timeout: 5,
-  not_found: 6,
-  model: 6,
-  api: 7,
-  empty_response: 7,
-  aborted: 130
-};
-var RETRYABLE = /* @__PURE__ */ new Set(["rate_limit", "network", "timeout"]);
-var FyError = class extends Error {
-  code;
-  hint;
-  status;
-  retryable;
-  constructor(code2, message, options = {}) {
-    super(message, options.cause !== void 0 ? { cause: options.cause } : void 0);
-    this.name = "FyError";
-    this.code = code2;
-    this.hint = options.hint;
-    this.status = options.status;
-    this.retryable = options.retryable ?? RETRYABLE.has(code2);
-  }
-  get exitCode() {
-    return EXIT_CODES[this.code];
-  }
-};
-function isFyError(error) {
-  return error instanceof FyError;
-}
-function exitCodeFor(error) {
-  if (isFyError(error)) return error.exitCode;
-  return 1;
-}
-function errorCodeForStatus(status) {
-  if (status === 401) return "auth";
-  if (status === 403) return "forbidden";
-  if (status === 404) return "not_found";
-  if (status === 429) return "rate_limit";
-  if (status >= 500) return "api";
-  return "api";
-}
-function hintForStatus(status) {
-  switch (status) {
-    case 400:
-    case 422:
-      return "\u8BF7\u6C42\u88AB\u63A5\u53E3\u62D2\u7EDD\uFF0C\u53EF\u80FD\u662F\u6A21\u578B\u4E0D\u652F\u6301\u8BE5\u53C2\u6570\u6216\u8F93\u5165\u8FC7\u957F\uFF1B\u53EF\u7528 /model \u6362\u4E00\u4E2A\u6A21\u578B\u3002";
-    case 401:
-      return "API Key \u65E0\u6548\u6216\u5DF2\u8FC7\u671F\u3002\u8BF7\u91CD\u65B0\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF NVIDIA_API_KEY\u3002";
-    case 403:
-      return "\u5F53\u524D\u8D26\u53F7\u65E0\u6743\u8C03\u7528\u8BE5\u6A21\u578B\u3002\u8BF7\u5728 NVIDIA Build \u786E\u8BA4\u6743\u9650\uFF0C\u6216\u7528 /model \u6362\u6A21\u578B\u3002";
-    case 404:
-      return "\u6A21\u578B\u4E0D\u5B58\u5728\u6216\u5DF2\u4E0B\u7EBF\u3002\u8BF7\u8FD0\u884C /model \u91CD\u65B0\u9009\u62E9\u3002";
-    case 429:
-      return "\u89E6\u53D1\u9650\u6D41\u3002\u7A0D\u540E\u91CD\u8BD5\uFF0C\u6216\u51CF\u5C11\u5E76\u53D1/\u66F4\u6362\u6A21\u578B\u3002";
-    default:
-      if (status >= 500) return "NVIDIA \u670D\u52A1\u7AEF\u5F02\u5E38\uFF0C\u5DF2\u81EA\u52A8\u91CD\u8BD5\uFF1B\u7A0D\u540E\u518D\u8BD5\u6216\u66F4\u6362\u6A21\u578B\u3002";
-      return void 0;
-  }
-}
-
 // src/filePipeline.ts
 import { createHash } from "crypto";
 import { readFile as readFile2, rm as rm2, stat } from "fs/promises";
@@ -515,10 +626,34 @@ import { confirm } from "@inquirer/prompts";
 
 // src/chunk.ts
 var DEFAULT_CHUNK_CHARS = 4e3;
+var PROTECT_TOKEN_PATTERN = /FYPROTECT[A-Z0-9]+X\d+Y/g;
 function hardSplit(text, maxChars) {
   if (text.length <= maxChars) return [text];
+  const tokenRanges = [];
+  for (const match of text.matchAll(PROTECT_TOKEN_PATTERN)) {
+    if (match.index !== void 0) tokenRanges.push([match.index, match.index + match[0].length]);
+  }
   const chunks = [];
-  for (let i = 0; i < text.length; i += maxChars) chunks.push(text.slice(i, i + maxChars));
+  let i = 0;
+  while (i < text.length) {
+    let end = Math.min(text.length, i + maxChars);
+    if (end < text.length) {
+      const spanning = tokenRanges.find(([start, stop]) => start < end && end < stop);
+      if (spanning) {
+        end = spanning[0] > i ? spanning[0] : spanning[1];
+      } else {
+        const minBreak = i + Math.floor(maxChars * 0.5);
+        for (let pos = end; pos > minBreak; pos -= 1) {
+          if (/\s/.test(text[pos - 1])) {
+            end = pos;
+            break;
+          }
+        }
+      }
+    }
+    chunks.push(text.slice(i, end));
+    i = end;
+  }
   return chunks;
 }
 function packUnits(units, maxChars) {
@@ -549,7 +684,7 @@ function packUnits(units, maxChars) {
 }
 function splitOversized(text, maxChars) {
   if (text.length <= maxChars) return [text];
-  const sentenceUnits = text.split(/(?<=[.!?。！？])(\s+)/);
+  const sentenceUnits = text.split(/(?<=[。！？])|(?<=[.!?])(\s+)/).filter((unit) => unit !== void 0 && unit !== "");
   if (sentenceUnits.length > 1) return packUnits(sentenceUnits, maxChars);
   return hardSplit(text, maxChars);
 }
@@ -570,7 +705,17 @@ function chunkText(text, options = {}) {
 }
 
 // src/protect.ts
-var PROTECTED_PATTERN = /```[\s\S]*?```|~~~[\s\S]*?~~~|<!--[\s\S]*?-->|<\/?[A-Za-z][^>]*>|`[^`\n]+`|https?:\/\/[^\s<>"']+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|\{\{[\s\S]*?\}\}|\$\{[^}\n]+\}|\[\[[^\]\n]+\]|%[0-9]*\$?[sdif]|\$[0-9]+|\{[A-Za-z_][\w.-]*\}/gi;
+var FRONTMATTER_PATTERN = /^---\r?\n[\s\S]*?\r?\n---(?=\r?\n|$)/;
+var PROTECTED_PATTERN = /```[\s\S]*?```|~~~[\s\S]*?~~~|\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|<!--[\s\S]*?-->|<\/?[A-Za-z][^>]*>|`[^`\n]+`|https?:\/\/[^\s<>"']+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|\{\{[\s\S]*?\}\}|\$\{[^}\n]+\}|\[\[[^\]\n]+\]|%[0-9]*\$?[sdif]|\$[0-9]+|\{[A-Za-z_][\w.-]*\}|(?<![\\$\d])\$(?!\s|\$)([^\n$]+?)(?<![\\\s])\$(?!\$|\d)/gi;
+function isLikelyInlineLatex(inner) {
+  const trimmed = inner.trim();
+  if (!trimmed) return false;
+  if (/\\[A-Za-z]+/.test(trimmed)) return true;
+  if (/[=^_<>≤≥±×÷∞∑∫∏√]/.test(trimmed)) return true;
+  if (/^[A-Za-z](?:[A-Za-z0-9'_]*|\([^)\n]*\))$/.test(trimmed)) return true;
+  if (/[A-Za-z]/.test(trimmed) && /[+\-*/|]/.test(trimmed) && trimmed.split(/\s+/).length <= 8) return true;
+  return false;
+}
 function hashText(text) {
   let hash = 2166136261;
   for (let i = 0; i < text.length; i += 1) {
@@ -584,12 +729,23 @@ function protectContent(input2) {
   while (input2.includes(`FYPROTECT${nonce}`)) nonce = `${nonce}X`;
   const spans = [];
   const tokens = [];
-  const text = input2.replace(PROTECTED_PATTERN, (match) => {
+  const registerSpan = (span) => {
     const index = spans.length;
-    spans.push(match);
+    spans.push(span);
     const token = `FYPROTECT${nonce}X${index}Y`;
     tokens.push(token);
     return token;
+  };
+  let working = input2;
+  const frontmatter = FRONTMATTER_PATTERN.exec(working);
+  if (frontmatter) {
+    working = `${registerSpan(frontmatter[0])}${working.slice(frontmatter[0].length)}`;
+  }
+  const text = working.replace(PROTECTED_PATTERN, (match, inlineLatex) => {
+    if (inlineLatex !== void 0 && !isLikelyInlineLatex(inlineLatex)) {
+      return match;
+    }
+    return registerSpan(match);
   });
   const restore = (translated) => {
     let out = translated;
@@ -598,10 +754,12 @@ function protectContent(input2) {
     }
     return out;
   };
-  const missingTokens = (translated) => {
+  const missingTokens = (translated, expectedSource) => {
     const missing = [];
     for (let i = 0; i < tokens.length; i += 1) {
-      if (!translated.includes(tokens[i])) missing.push(spans[i]);
+      const token = tokens[i];
+      if (expectedSource !== void 0 && !expectedSource.includes(token)) continue;
+      if (!translated.includes(token)) missing.push(spans[i]);
     }
     return missing;
   };
@@ -770,15 +928,72 @@ function emitTranslation(io, text) {
   io.stdout.write(`${text}
 `);
 }
+var SPINNER_FRAMES = ["\u280B", "\u2819", "\u2839", "\u2838", "\u283C", "\u2834", "\u2826", "\u2827", "\u2807", "\u280F"];
+function startSpinner(io, label) {
+  if (!io.isTTY) return { stop: () => {
+  } };
+  const startedAt = Date.now();
+  let frame = 0;
+  let active = true;
+  const render = () => {
+    if (!active) return;
+    const elapsed = ((Date.now() - startedAt) / 1e3).toFixed(1);
+    const glyph = SPINNER_FRAMES[frame % SPINNER_FRAMES.length];
+    frame += 1;
+    io.stderr.write(`\r\x1B[K${paint(io, "dim", `${glyph} ${label}\uFF08${elapsed}s \xB7 Ctrl+C \u53D6\u6D88\uFF09`)}`);
+  };
+  render();
+  const timer = setInterval(render, 120);
+  timer.unref?.();
+  return {
+    stop: () => {
+      if (!active) return;
+      active = false;
+      clearInterval(timer);
+      io.stderr.write("\r\x1B[K");
+    }
+  };
+}
 
 // src/filePipeline.ts
 function sha256(text) {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
-function defaultOutputPath(inputPath, targetLanguage) {
+function defaultOutputPath(inputPath, targetLanguage, bilingual = false) {
   const ext = path3.extname(inputPath);
   const base = ext ? inputPath.slice(0, -ext.length) : inputPath;
-  return `${base}.${targetLanguage}${ext}`;
+  return bilingual ? `${base}.bilingual.${targetLanguage}${ext}` : `${base}.${targetLanguage}${ext}`;
+}
+function quoteMarkdownBlock(text) {
+  return text.split(/\r?\n/).map((line) => line.trim().length > 0 ? `> ${line}` : ">").join("\n");
+}
+function formatBilingualDocument(source, translated, chunkPairs) {
+  const splitParagraphs = (text) => text.split(/\r?\n[ \t]*\r?\n+/).map((part) => part.trim()).filter((part) => part.length > 0);
+  const srcParas = splitParagraphs(source);
+  const tgtParas = splitParagraphs(translated);
+  if (srcParas.length > 0 && srcParas.length === tgtParas.length) {
+    return srcParas.map((srcPara, i) => {
+      const tgtPara = tgtParas[i];
+      if (srcPara === tgtPara) return srcPara;
+      return `${quoteMarkdownBlock(srcPara)}
+
+${tgtPara}`;
+    }).join("\n\n");
+  }
+  if (chunkPairs && chunkPairs.length > 0) {
+    return chunkPairs.map(({ source: srcChunk, translation: tgtChunk }) => {
+      const s = srcChunk.trim();
+      const t = tgtChunk.trim();
+      if (!s && !t) return "";
+      if (s === t) return s;
+      return `${quoteMarkdownBlock(s)}
+
+${t}`;
+    }).filter(Boolean).join("\n\n");
+  }
+  return `${quoteMarkdownBlock(source.trim())}
+
+${translated.trim()}`;
 }
 function checkpointPath(outputPath) {
   return `${outputPath}.fy-state.json`;
@@ -833,7 +1048,9 @@ async function translateFile(options) {
   const startedAt = Date.now();
   const concurrency = Math.max(1, Math.min(8, Math.floor(options.concurrency ?? 3)));
   const chunkChars = Math.max(200, Math.floor(options.chunkChars ?? DEFAULT_CHUNK_CHARS));
-  const outputPath = path3.resolve(options.outputPath ?? defaultOutputPath(options.inputPath, options.prefs.targetLanguage));
+  const outputPath = path3.resolve(
+    options.outputPath ?? defaultOutputPath(options.inputPath, options.prefs.targetLanguage, Boolean(options.bilingual))
+  );
   const inputPath = path3.resolve(options.inputPath);
   let source;
   try {
@@ -935,7 +1152,7 @@ async function translateFile(options) {
         for (let attempt = 0; attempt < 2; attempt += 1) {
           try {
             outcome = await options.service.translate(chunk, options.prefs, controller.signal);
-            const missing = protectedContent.missingTokens(outcome.text);
+            const missing = protectedContent.missingTokens(outcome.text, chunk);
             if (missing.length > 0) {
               throw new FyError("model", `\u5206\u7247 ${index + 1} \u4E22\u5931\u53D7\u4FDD\u62A4\u5185\u5BB9\uFF1A${missing[0]}`, {
                 hint: "\u53EF\u964D\u4F4E\u5E76\u53D1\u540E\u91CD\u8BD5\uFF0C\u6216\u6362\u7528\u66F4\u9075\u5FAA\u683C\u5F0F\u7684\u6A21\u578B\u3002"
@@ -972,11 +1189,35 @@ async function translateFile(options) {
     let output = translations.map((item) => item).join("");
     let reviewed = false;
     if (options.review ?? options.prefs.review ?? false) {
-      info(options.io, "\u6B63\u5728\u8FDB\u884C\u4E8C\u6B21\u5BA1\u6821\u2026");
-      const review = await options.service.review(source, output, options.prefs, controller.signal);
-      output = review.text;
-      reviewed = true;
-      for (const warning of review.warnings) warn(options.io, warning);
+      if (chunks.length <= 1) {
+        info(options.io, "\u6B63\u5728\u8FDB\u884C\u4E8C\u6B21\u5BA1\u6821\u2026");
+        const review = await options.service.review(source, output, options.prefs, controller.signal);
+        output = review.text;
+        reviewed = true;
+        for (const warning of review.warnings) warn(options.io, warning);
+      } else {
+        info(options.io, `\u6B63\u5728\u8FDB\u884C\u5206\u7247\u4E8C\u6B21\u5BA1\u6821\uFF08\u5171 ${chunks.length} \u4E2A\u5206\u7247\uFF09\u2026`);
+        const reviewedChunks = await mapLimit(
+          chunks,
+          concurrency,
+          async (chunk, index) => {
+            const sourceChunk = protectedContent.restore(chunk);
+            const translatedChunk = translations[index];
+            const review = await options.service.review(sourceChunk, translatedChunk, options.prefs, controller.signal);
+            for (const warning of review.warnings) warn(options.io, `\u5206\u7247 ${index + 1} \u5BA1\u6821\uFF1A${warning}`);
+            const expectedSpans = protectedContent.missingTokens("", chunk);
+            const lostSpan = expectedSpans.find((span) => !review.text.includes(span));
+            if (lostSpan) {
+              warn(options.io, `\u5206\u7247 ${index + 1} \u5BA1\u6821\u4E22\u5931\u53D7\u4FDD\u62A4\u5185\u5BB9\uFF08${lostSpan.slice(0, 32)}\uFF09\uFF0C\u5DF2\u4FDD\u7559\u521D\u8BD1\u7ED3\u679C`);
+              return translatedChunk;
+            }
+            return review.text;
+          },
+          controller.signal
+        );
+        output = reviewedChunks.join("");
+        reviewed = true;
+      }
     }
     const report = buildQualityReport({
       source,
@@ -989,7 +1230,15 @@ async function translateFile(options) {
       durationMs: Date.now() - startedAt,
       reviewed
     });
-    await writeTextAtomic(outputPath, output);
+    const finalText = options.bilingual ? formatBilingualDocument(
+      source,
+      output,
+      chunks.map((chunk, i) => ({
+        source: protectedContent.restore(chunk),
+        translation: translations[i]
+      }))
+    ) : output;
+    await writeTextAtomic(outputPath, finalText);
     let reportPath;
     if (options.reportPath) {
       reportPath = path3.resolve(options.reportPath);
@@ -1005,16 +1254,34 @@ async function translateFile(options) {
 
 // src/fileRef.ts
 var FILE_REFERENCE_PATTERN = /(?<![\w])@(?:"([^"]+)"|'([^']+)'|([^\s]+))/g;
+var EXPLICIT_PATH_PREFIX = /^(?:\.{1,2}[\\/]|[\\/~]|[A-Za-z]:[\\/])/;
+var FILE_EXTENSION_PATTERN = /\.[A-Za-z][A-Za-z0-9]{0,9}$/;
+function isLikelyFilePath(rawPath, quoted) {
+  if (!rawPath) return false;
+  if (quoted) return true;
+  if (/[()]/.test(rawPath)) return false;
+  if (EXPLICIT_PATH_PREFIX.test(rawPath)) return true;
+  if (rawPath.includes("\\")) return true;
+  return FILE_EXTENSION_PATTERN.test(rawPath);
+}
 function extractFileReferences(input2) {
   const refs = [];
   for (const match of input2.matchAll(FILE_REFERENCE_PATTERN)) {
+    const quoted = match[1] !== void 0 || match[2] !== void 0;
     const rawPath = (match[1] ?? match[2] ?? match[3] ?? "").replace(/[，,。；;]+$/, "");
-    if (rawPath) refs.push({ raw: match[0], path: rawPath });
+    if (isLikelyFilePath(rawPath, quoted)) {
+      refs.push({ raw: match[0], path: rawPath });
+    }
   }
   return refs;
 }
 function stripFileReferences(input2) {
-  return input2.replace(FILE_REFERENCE_PATTERN, " ").replace(/\s+/g, " ").trim();
+  const stripped = input2.replace(FILE_REFERENCE_PATTERN, (full, q1, q2, bare) => {
+    const quoted = q1 !== void 0 || q2 !== void 0;
+    const rawPath = (q1 ?? q2 ?? bare ?? "").replace(/[，,。；;]+$/, "");
+    return isLikelyFilePath(rawPath, quoted) ? " " : full;
+  });
+  return stripped.replace(/\s+/g, " ").trim();
 }
 
 // src/glossary.ts
@@ -1277,6 +1544,14 @@ var SOURCE_OPEN = "<source_text>";
 var SOURCE_CLOSE = "</source_text>";
 var PREV_OPEN = "<previous_translation>";
 var PREV_CLOSE = "</previous_translation>";
+var CONTEXT_OPEN = "<recent_context>";
+var CONTEXT_CLOSE = "</recent_context>";
+var MAX_CONTEXT_TURNS = 2;
+var MAX_CONTEXT_CHARS = 360;
+function trimContextSnippet(text) {
+  const clean = text.trim();
+  return clean.length > MAX_CONTEXT_CHARS ? `${clean.slice(0, MAX_CONTEXT_CHARS)}\u2026` : clean;
+}
 function styleInstructions(style) {
   const lines = [];
   if (style.register === "formal") lines.push("\u4F7F\u7528\u6B63\u5F0F\u3001\u4E66\u9762\u3001\u793C\u8C8C\u7684\u63AA\u8F9E\u3002");
@@ -1296,28 +1571,53 @@ function buildSystemPrompt(prefs) {
     `2. \u5FC5\u987B\u4F7F\u7528 ${languagePromptName(prefs.targetLanguage)} \u8F93\u51FA\u8BD1\u6587\uFF0C\u7EDD\u4E0D\u80FD\u539F\u6837\u7167\u6284\u6E90\u8BED\u8A00\u539F\u6587\u3002\u5373\u4F7F\u8F93\u5165\u662F\u5F88\u77ED\u7684\u8BCD\u3001\u62DF\u58F0\u8BCD\u3001\u611F\u53F9\u8BCD\u6216\u7F51\u7EDC\u53E3\u8BED\uFF08\u5982\u201C\u54C8\u54C8\u201D\u201Cmua\u201D\u201COK\u201D\uFF09\uFF0C\u4E5F\u8981\u7FFB\u8BD1\u4E3A\u76EE\u6807\u8BED\u8A00\u4E2D\u6700\u81EA\u7136\u5BF9\u5E94\u7684\u8868\u8FBE\uFF08\u5982\u201Chaha\u201D\u201C\u4E48\u4E48\u54D2\u201D\u201C\u597D\u7684\u201D\uFF09\u3002`,
     "3. \u53EA\u8F93\u51FA\u8BD1\u6587\u672C\u8EAB\uFF1A\u4E0D\u8981\u89E3\u91CA\u3001\u4E0D\u8981\u524D\u8A00\u3001\u4E0D\u8981\u603B\u7ED3\u3001\u4E0D\u8981\u989D\u5916\u52A0\u5F15\u53F7\u6216 Markdown \u4EE3\u7801\u5757\uFF08\u539F\u6587\u81EA\u5E26\u7684\u9664\u5916\uFF09\u3002",
     "4. \u5B8C\u6574\u7FFB\u8BD1\u5168\u90E8\u5185\u5BB9\uFF0C\u4FDD\u6301\u539F\u6709\u6362\u884C\u3001\u6BB5\u843D\u3001\u5217\u8868\u548C\u7F29\u8FDB\u7ED3\u6784\uFF0C\u4E0D\u5408\u5E76\u4E5F\u4E0D\u7701\u7565\u3002",
-    "5. \u4EC5\u5728\u660E\u786E\u5C5E\u4E8E\u6280\u672F\u6807\u8BB0\u65F6\u624D\u539F\u6837\u4FDD\u7559\uFF1A\u6570\u5B57\u3001\u65E5\u671F\u3001\u5355\u4F4D\u3001URL\u3001\u90AE\u7BB1\u3001\u6587\u4EF6\u8DEF\u5F84\u3001\u4EE3\u7801\u3001\u53D8\u91CF\u540D\u3001\u51FD\u6570\u540D\u3001\u5360\u4F4D\u7B26\uFF08\u5982 {name}\u3001{{token}}\u3001%s\u3001$1\uFF09\u3001Markdown \u6807\u8BB0\u548C HTML \u6807\u7B7E\u3002\u82E5\u8F93\u5165\u4E2D\u51FA\u73B0 FYPROTECT \u5F00\u5934\u3001\u4EE5 Y \u7ED3\u5C3E\u7684\u4FDD\u62A4\u6807\u8BB0\uFF0C\u5FC5\u987B\u9010\u5B57\u539F\u6837\u4FDD\u7559\uFF0C\u4E0D\u5F97\u7FFB\u8BD1\u6216\u6539\u5199\u3002",
+    "5. \u4EC5\u5728\u660E\u786E\u5C5E\u4E8E\u6280\u672F\u6807\u8BB0\u65F6\u624D\u539F\u6837\u4FDD\u7559\uFF1A\u6570\u5B57\u3001\u65E5\u671F\u3001\u5355\u4F4D\u3001URL\u3001\u90AE\u7BB1\u3001\u6587\u4EF6\u8DEF\u5F84\u3001\u4EE3\u7801\u3001\u53D8\u91CF\u540D\u3001\u51FD\u6570\u540D\u3001LaTeX \u6570\u5B66\u516C\u5F0F\uFF08\u5982 $E=mc^2$\u3001$$...$$\uFF09\u3001\u5360\u4F4D\u7B26\uFF08\u5982 {name}\u3001{{token}}\u3001%s\u3001$1\uFF09\u3001Markdown \u6807\u8BB0\u548C HTML \u6807\u7B7E\u3002\u82E5\u8F93\u5165\u4E2D\u51FA\u73B0 FYPROTECT \u5F00\u5934\u3001\u4EE5 Y \u7ED3\u5C3E\u7684\u4FDD\u62A4\u6807\u8BB0\uFF0C\u5FC5\u987B\u9010\u5B57\u539F\u6837\u4FDD\u7559\uFF0C\u4E0D\u5F97\u7FFB\u8BD1\u6216\u6539\u5199\u3002",
     `6. ${source}\u3002`
   ];
+  let nextRule = 7;
   const style = styleInstructions(prefs.style);
   if (style.length > 0) {
-    rules.push("6. \u6587\u4F53\u8981\u6C42\uFF1A");
+    rules.push(`${nextRule}. \u6587\u4F53\u8981\u6C42\uFF1A`);
+    nextRule += 1;
     for (const line of style) rules.push(`   - ${line}`);
   }
   if (prefs.preserve.length > 0) {
-    rules.push("7. \u7528\u6237\u989D\u5916\u7684\u4FDD\u7559\u89C4\u5219\uFF08\u4F18\u5148\u7EA7\u6700\u9AD8\uFF09\uFF1A");
+    rules.push(`${nextRule}. \u7528\u6237\u989D\u5916\u7684\u4FDD\u7559\u89C4\u5219\uFF08\u4F18\u5148\u7EA7\u6700\u9AD8\uFF09\uFF1A`);
+    nextRule += 1;
     for (const rule of prefs.preserve) rules.push(`   - ${rule}`);
   }
   const glossaryEntries = Object.entries(prefs.glossary ?? {});
   if (glossaryEntries.length > 0) {
-    rules.push("8. \u672F\u8BED\u8868\uFF1A\u9047\u5230\u5DE6\u4FA7\u672F\u8BED\u65F6\uFF0C\u5FC5\u987B\u7EDF\u4E00\u7FFB\u8BD1\u4E3A\u53F3\u4FA7\u672F\u8BED\uFF1A");
+    rules.push(`${nextRule}. \u672F\u8BED\u8868\uFF1A\u9047\u5230\u5DE6\u4FA7\u672F\u8BED\u65F6\uFF0C\u5FC5\u987B\u7EDF\u4E00\u7FFB\u8BD1\u4E3A\u53F3\u4FA7\u672F\u8BED\uFF1A`);
     for (const [source2, target] of glossaryEntries.slice(0, 200)) rules.push(`   - ${source2} => ${target}`);
   }
   return rules.join("\n");
 }
-function buildTranslationMessages(prefs, sourceText) {
+function buildTranslationMessages(prefs, sourceText, recentTurns) {
+  const usableTurns = prefs.contextWindow !== false && recentTurns && recentTurns.length > 0 ? recentTurns.slice(-MAX_CONTEXT_TURNS) : [];
+  const systemBase = buildSystemPrompt(prefs);
+  if (usableTurns.length === 0) {
+    return [
+      { role: "system", content: systemBase },
+      { role: "user", content: `${SOURCE_OPEN}
+${sourceText}
+${SOURCE_CLOSE}` }
+    ];
+  }
+  const contextLines = usableTurns.map(
+    (turn, idx) => `[${idx + 1}] \u539F\u6587\uFF1A${trimContextSnippet(turn.source)}
+    \u8BD1\u6587\uFF1A${trimContextSnippet(turn.translation)}`
+  );
+  const system = [
+    systemBase,
+    "",
+    `\u4E0A\u4E0B\u6587\u8854\u63A5\u53C2\u8003\uFF08\u4EC5\u4F5C\u8DE8\u6BB5\u4EBA\u540D\u3001\u672F\u8BED\u4E0E\u6587\u98CE\u4E00\u81F4\u53C2\u8003\uFF0C\u7EDD\u4E0D\u91CD\u590D\u7FFB\u8BD1\u6216\u8F93\u51FA\u5176\u4E2D\u5185\u5BB9\uFF0C\u53EA\u7FFB\u8BD1\u7528\u6237\u6D88\u606F\u4E2D ${SOURCE_OPEN} \u4E0E ${SOURCE_CLOSE} \u4E4B\u95F4\u7684\u65B0\u5185\u5BB9\uFF09\uFF1A`,
+    CONTEXT_OPEN,
+    ...contextLines,
+    CONTEXT_CLOSE
+  ].join("\n");
   return [
-    { role: "system", content: buildSystemPrompt(prefs) },
+    { role: "system", content: system },
     { role: "user", content: `${SOURCE_OPEN}
 ${sourceText}
 ${SOURCE_CLOSE}` }
@@ -1537,24 +1837,34 @@ var TranslationService = class {
   constructor(client) {
     this.client = client;
   }
-  async translate(text, prefs, signal) {
+  supportsStreaming() {
+    return typeof this.client.chatStream === "function";
+  }
+  async translate(text, prefs, signal, streamOptions) {
     const maxTokens = maxTokensFor(text);
     const tone = projectTone(prefs);
-    const result = await this.client.chat(
-      {
-        model: prefs.model,
-        messages: buildTranslationMessages(prefs, text),
-        temperature: 0.2,
-        top_p: 0.7,
-        max_tokens: maxTokens,
-        targetLanguage: prefs.targetLanguage,
-        tone
-      },
-      signal
-    );
+    const request = {
+      model: prefs.model,
+      messages: buildTranslationMessages(prefs, text, streamOptions?.recentTurns),
+      temperature: 0.2,
+      top_p: 0.7,
+      max_tokens: maxTokens,
+      targetLanguage: prefs.targetLanguage,
+      tone
+    };
+    let streamed = false;
+    let result;
+    if (streamOptions?.onToken && this.client.chatStream) {
+      const streamResult = await this.client.chatStream(request, streamOptions.onToken, signal);
+      streamed = streamResult.streamed;
+      result = streamResult;
+    } else {
+      result = await this.client.chat(request, signal);
+    }
     const outcome = toOutcome(result, text);
     const issue = detectUntranslatedReason(text, outcome.text, prefs.targetLanguage);
-    if (!issue) return outcome;
+    if (!issue) return { ...outcome, streamed };
+    streamOptions?.onRetryNotice?.(issue);
     const retryResult = await this.client.chat(
       {
         model: prefs.model,
@@ -1569,9 +1879,11 @@ var TranslationService = class {
     );
     const retried = toOutcome(retryResult, text);
     const stillBad = detectUntranslatedReason(text, retried.text, prefs.targetLanguage);
-    if (!stillBad) return retried;
+    if (!stillBad) return { ...retried, streamed, corrected: true };
     return {
       ...retried,
+      streamed,
+      corrected: true,
       warnings: [
         ...retried.warnings,
         `\u8BD1\u6587\u53EF\u80FD\u672A\u6210\u529F\u8F6C\u6362\u4E3A\u76EE\u6807\u8BED\u8A00\uFF08${stillBad}\uFF09\uFF0C\u53EF\u7528 /\u91CD\u8BD1 \u6216 /model \u5207\u6362\u6A21\u578B\u3002`
@@ -1593,20 +1905,26 @@ var TranslationService = class {
     );
     return toOutcome(result, sourceText);
   }
-  async revise(previous, instruction, prefs, signal) {
-    const result = await this.client.chat(
-      {
-        model: prefs.model,
-        messages: buildRevisionMessages(prefs, previous, instruction),
-        temperature: 0.3,
-        top_p: 0.8,
-        max_tokens: maxTokensFor(previous.source + instruction),
-        targetLanguage: prefs.targetLanguage,
-        tone: projectTone(prefs)
-      },
-      signal
-    );
-    return toOutcome(result, previous.source);
+  async revise(previous, instruction, prefs, signal, streamOptions) {
+    const request = {
+      model: prefs.model,
+      messages: buildRevisionMessages(prefs, previous, instruction),
+      temperature: 0.3,
+      top_p: 0.8,
+      max_tokens: maxTokensFor(previous.source + instruction),
+      targetLanguage: prefs.targetLanguage,
+      tone: projectTone(prefs)
+    };
+    let streamed = false;
+    let result;
+    if (streamOptions?.onToken && this.client.chatStream) {
+      const streamResult = await this.client.chatStream(request, streamOptions.onToken, signal);
+      streamed = streamResult.streamed;
+      result = streamResult;
+    } else {
+      result = await this.client.chat(request, signal);
+    }
+    return { ...toOutcome(result, previous.source), streamed };
   }
 };
 
@@ -1614,6 +1932,44 @@ var TranslationService = class {
 var CATALOG_TTL_MS = 24 * 60 * 60 * 1e3;
 var DEFAULT_PROBE_CONCURRENCY = 6;
 var DEFAULT_PROBE_TIMEOUT_MS = 1e4;
+var DEFAULT_STARTUP_PROBE_LIMIT = 24;
+var NON_CHAT_MODEL_PATTERN = /(?:^|[/\-_.])(?:embed|embeddings?|rerank(?:er)?|bge|e5|nvclip|colbert|whisper|tts|stt|speech|transcribe|parakeet|riva|canary|fastpitch|hifigan|audio|dall-?e|stable-?diffusion|sdxl|flux|imagen|cosmos|edify|trellis|corrdiff|fourcastnet|alphafold|esmfold|diffdock|molmim|genmol|paligemma|grounding-?dino|kosmos|deplot|neva|ocr|paddleocr|nv-?ingest|moderation|guard|shield|reward|nemoguard|aegis|jailbreak|safety|topic-?control|parse)(?:$|[/\-_.0-9])/i;
+var PRIORITY_CHAT_PATTERNS = [
+  /qwen/i,
+  /deepseek/i,
+  /gpt-?(?:4|5|o)/i,
+  /claude/i,
+  /glm/i,
+  /minimax/i,
+  /kimi|moonshot/i,
+  /llama-?3/i,
+  /gemma-?[23]/i,
+  /mistral|mixtral/i,
+  /nemotron/i,
+  /command-?r|internlm|yi-/i
+];
+var TINY_MODEL_PATTERN = /(?:^|[/\-_.])(?:0\.5b|1b|1\.5b|2b|3b|tiny|micro)(?:$|[/\-_.])/i;
+var TINY_MODEL_LATENCY_PENALTY_MS = 800;
+function isLikelyNonChatModel(modelId) {
+  return NON_CHAT_MODEL_PATTERN.test(modelId);
+}
+function modelTranslationPriority(modelId) {
+  let score = 0;
+  for (let i = 0; i < PRIORITY_CHAT_PATTERNS.length; i += 1) {
+    if (PRIORITY_CHAT_PATTERNS[i]?.test(modelId)) {
+      score += 100 - i * 4;
+      break;
+    }
+  }
+  if (/instruct|chat/i.test(modelId)) score += 10;
+  if (TINY_MODEL_PATTERN.test(modelId)) score -= 30;
+  return score;
+}
+function effectiveModelRankLatency(modelId, latencyMs) {
+  const base = latencyMs ?? Number.MAX_SAFE_INTEGER;
+  if (base === Number.MAX_SAFE_INTEGER) return base;
+  return TINY_MODEL_PATTERN.test(modelId) ? base + TINY_MODEL_LATENCY_PENALTY_MS : base;
+}
 var STATUS_LABELS = {
   verified: "\u5DF2\u9A8C\u8BC1",
   unverified: "\u672A\u9A8C\u8BC1",
@@ -1860,22 +2216,48 @@ async function discoverReachableModels(client, targetLanguage, options = {}) {
   const now = options.now ?? Date.now;
   const fetchedAt = now();
   const baseModels = options.models ? [...options.models] : await client.listModels(options.signal);
+  const skipNonChat = options.skipNonChat ?? options.models === void 0;
+  const extraSet = new Set((options.extraModels ?? []).map((id) => id.trim()).filter(Boolean));
   const byId = /* @__PURE__ */ new Map();
+  let skippedNonChatCount = 0;
   for (const model of baseModels) {
     const id = model.id.trim();
-    if (id && !byId.has(id)) {
-      byId.set(id, { id, ownedBy: model.ownedBy ?? null });
+    if (!id || byId.has(id)) continue;
+    if (skipNonChat && !extraSet.has(id) && isLikelyNonChatModel(id)) {
+      skippedNonChatCount += 1;
+      continue;
     }
+    byId.set(id, { id, ownedBy: model.ownedBy ?? null });
   }
-  for (const extra of options.extraModels ?? []) {
-    const id = extra.trim();
-    if (id && !byId.has(id)) {
+  for (const id of extraSet) {
+    if (!byId.has(id)) {
       byId.set(id, { id, ownedBy: null });
     }
   }
-  const candidates = [...byId.values()];
+  let candidates = [...byId.values()];
+  const catalogTotal = candidates.length + skippedNonChatCount;
+  let cappedCount = 0;
+  if (options.maxCandidates !== void 0 && options.maxCandidates > 0 && candidates.length > options.maxCandidates) {
+    candidates.sort((a, b) => {
+      const extraA = extraSet.has(a.id) ? 1 : 0;
+      const extraB = extraSet.has(b.id) ? 1 : 0;
+      if (extraA !== extraB) return extraB - extraA;
+      return modelTranslationPriority(b.id) - modelTranslationPriority(a.id) || a.id.localeCompare(b.id);
+    });
+    cappedCount = candidates.length - options.maxCandidates;
+    candidates = candidates.slice(0, options.maxCandidates);
+  }
   if (candidates.length === 0) {
-    return { total: 0, reachable: [], unreachableCount: 0, records: {}, fetchedAt };
+    return {
+      total: 0,
+      catalogTotal,
+      skippedNonChatCount,
+      cappedCount,
+      reachable: [],
+      unreachableCount: 0,
+      records: {},
+      fetchedAt
+    };
   }
   const concurrency = Math.max(1, Math.min(16, Math.floor(options.concurrency ?? DEFAULT_PROBE_CONCURRENCY)));
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
@@ -1972,12 +2354,15 @@ async function discoverReachableModels(client, targetLanguage, options = {}) {
     }
   }
   reachable.sort((a, b) => {
-    const latencyA = a.record.latencyMs ?? Number.MAX_SAFE_INTEGER;
-    const latencyB = b.record.latencyMs ?? Number.MAX_SAFE_INTEGER;
-    return latencyA - latencyB || a.model.id.localeCompare(b.model.id);
+    const rankA = effectiveModelRankLatency(a.model.id, a.record.latencyMs);
+    const rankB = effectiveModelRankLatency(b.model.id, b.record.latencyMs);
+    return rankA - rankB || a.model.id.localeCompare(b.model.id);
   });
   return {
     total: candidates.length,
+    catalogTotal,
+    skippedNonChatCount,
+    cappedCount,
     reachable,
     unreachableCount: candidates.length - reachable.length,
     records,
@@ -2023,6 +2408,7 @@ function backoffDelay(attempt, policy = DEFAULT_RETRY_POLICY, options = {}) {
 
 // src/redact.ts
 var NVIDIA_KEY_PATTERN = /nvapi-[A-Za-z0-9_-]{6,}/g;
+var GENERIC_SK_PATTERN = /\bsk-(?:[A-Za-z0-9_-]{10,})/g;
 var BEARER_PATTERN = /(bearer\s+)[A-Za-z0-9._~+/-]+=*/gi;
 var AUTH_HEADER_PATTERN = /("?authorization"?\s*[:=]\s*)"?[^",}\n]+"?/gi;
 function redact(text, secrets = []) {
@@ -2030,14 +2416,14 @@ function redact(text, secrets = []) {
   for (const secret of secrets) {
     if (secret && secret.length >= 6) out = out.split(secret).join("***");
   }
-  return out.replace(NVIDIA_KEY_PATTERN, "nvapi-***").replace(AUTH_HEADER_PATTERN, "$1***").replace(BEARER_PATTERN, "$1***");
+  return out.replace(NVIDIA_KEY_PATTERN, "nvapi-***").replace(GENERIC_SK_PATTERN, "sk-***").replace(AUTH_HEADER_PATTERN, "$1***").replace(BEARER_PATTERN, "$1***");
 }
 function truncate(text, limit = 600) {
   const clean = text.replace(/\s+/g, " ").trim();
   return clean.length > limit ? `${clean.slice(0, limit)}\u2026` : clean;
 }
 
-// src/nvidia.ts
+// src/openaiCompat.ts
 var DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1";
 var DEFAULT_TIMEOUT_MS = 12e4;
 async function defaultSleep(ms, signal) {
@@ -2066,28 +2452,39 @@ function combineSignals(outer, timeoutMs) {
     timedOut: () => timeoutSignal.aborted && !outer.aborted
   };
 }
-function extractContent(payload) {
-  const root = payload;
-  const choices = Array.isArray(root?.choices) ? root.choices : [];
-  const first = choices[0];
-  const content = first?.message?.content ?? first?.text;
-  let text = "";
-  if (typeof content === "string") {
-    text = content;
-  } else if (Array.isArray(content)) {
-    text = content.map((part) => {
+function extractTextFromParts(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => {
       if (typeof part === "string") return part;
       const typed = part;
       return typeof typed?.text === "string" ? typed.text : "";
     }).join("");
   }
+  return "";
+}
+function extractContent(payload) {
+  const root = payload;
+  const choices = Array.isArray(root?.choices) ? root.choices : [];
+  const first = choices[0];
+  const text = extractTextFromParts(first?.message?.content ?? first?.text);
   const finishReason = typeof first?.finish_reason === "string" ? first.finish_reason : null;
   return { text, finishReason };
 }
-var NvidiaClient = class {
+function extractStreamDelta(payload) {
+  const root = payload;
+  const choices = Array.isArray(root?.choices) ? root.choices : [];
+  const first = choices[0];
+  const delta = extractTextFromParts(first?.delta?.content ?? first?.message?.content ?? first?.text);
+  const finishReason = typeof first?.finish_reason === "string" ? first.finish_reason : null;
+  const model = typeof root?.model === "string" ? root.model : null;
+  return { delta, finishReason, model };
+}
+var OpenAICompatClient = class {
   apiKey;
   baseUrl;
   providerName;
+  envKey;
   fetchImpl;
   timeoutMs;
   retry;
@@ -2104,6 +2501,7 @@ var NvidiaClient = class {
     this.apiKey = trimmedKey;
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.providerName = options.providerName?.trim() || "API";
+    this.envKey = options.envKey?.trim() || (this.baseUrl === DEFAULT_BASE_URL ? "NVIDIA_API_KEY" : "FY_API_KEY");
     this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.retry = { ...DEFAULT_RETRY_POLICY, ...options.retry };
@@ -2127,14 +2525,19 @@ var NvidiaClient = class {
     return models;
   }
   async chat(request, signal) {
-    const payload = await this.requestJson("POST", "/chat/completions", {
-      model: request.model,
-      messages: request.messages,
-      temperature: request.temperature,
-      top_p: request.top_p,
-      max_tokens: request.max_tokens,
-      stream: false
-    }, signal);
+    const payload = await this.requestJson(
+      "POST",
+      "/chat/completions",
+      {
+        model: request.model,
+        messages: request.messages,
+        temperature: request.temperature,
+        top_p: request.top_p,
+        max_tokens: request.max_tokens,
+        stream: false
+      },
+      signal
+    );
     const { text, finishReason } = extractContent(payload);
     const model = payload.model;
     if (!text.trim()) {
@@ -2143,6 +2546,140 @@ var NvidiaClient = class {
       });
     }
     return { text, finishReason, model: typeof model === "string" ? model : request.model };
+  }
+  async chatStream(request, onDelta, outerSignal) {
+    const url = `${this.baseUrl}/chat/completions`;
+    const body = JSON.stringify({
+      model: request.model,
+      messages: request.messages,
+      temperature: request.temperature,
+      top_p: request.top_p,
+      max_tokens: request.max_tokens,
+      stream: true
+    });
+    let lastError = null;
+    for (let attempt = 0; attempt <= this.retry.maxRetries; attempt += 1) {
+      if (outerSignal?.aborted) throw new FyError("aborted", "\u8BF7\u6C42\u5DF2\u53D6\u6D88");
+      const { signal, timedOut } = combineSignals(outerSignal, this.timeoutMs);
+      let retryAfterMs;
+      let emittedAny = false;
+      try {
+        const headers = {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream, application/json"
+        };
+        if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
+        const response = await this.fetchImpl(url, {
+          method: "POST",
+          headers,
+          body,
+          signal
+        });
+        if (!response.ok) {
+          const rawBody = await response.text().catch(() => "");
+          retryAfterMs = parseRetryAfter(response.headers.get("retry-after"));
+          throw this.buildHttpError(response.status, rawBody);
+        }
+        const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+        if (!contentType.includes("text/event-stream") || !response.body) {
+          const rawText = await response.text();
+          let payload;
+          try {
+            payload = JSON.parse(rawText);
+          } catch {
+            throw new FyError("api", `${this.providerName} \u63A5\u53E3\u8FD4\u56DE\u7684\u5185\u5BB9\u4E0D\u662F\u6709\u6548 JSON`, {
+              hint: "\u53EF\u80FD\u662F\u4EE3\u7406\u6216\u7F51\u5173\u62E6\u622A\u4E86\u8BF7\u6C42\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u4E0E API \u57FA\u5730\u5740\uFF08--base-url / FY_BASE_URL\uFF09\u3002"
+            });
+          }
+          const { text, finishReason: finishReason2 } = extractContent(payload);
+          const model = payload.model;
+          if (!text.trim()) {
+            throw new FyError("empty_response", "\u6A21\u578B\u8FD4\u56DE\u4E86\u7A7A\u54CD\u5E94", {
+              hint: "\u8BE5\u6A21\u578B\u53EF\u80FD\u4E0D\u9002\u5408\u7FFB\u8BD1\u4EFB\u52A1\uFF0C\u53EF\u7528 /model \u6362\u4E00\u4E2A\u6A21\u578B\u91CD\u8BD5\u3002"
+            });
+          }
+          return {
+            text,
+            finishReason: finishReason2,
+            model: typeof model === "string" ? model : request.model,
+            streamed: false
+          };
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let lineBuffer = "";
+        let assembled = "";
+        let finishReason = null;
+        let resolvedModel = request.model;
+        const consumeLine = (rawLine) => {
+          const line = rawLine.trim();
+          if (!line || line.startsWith(":") || !line.startsWith("data:")) return false;
+          const payloadText = line.slice(5).trim();
+          if (!payloadText) return false;
+          if (payloadText === "[DONE]") return true;
+          let parsed;
+          try {
+            parsed = JSON.parse(payloadText);
+          } catch {
+            return false;
+          }
+          const { delta, finishReason: chunkFinish, model: chunkModel } = extractStreamDelta(parsed);
+          if (chunkModel) resolvedModel = chunkModel;
+          if (chunkFinish) finishReason = chunkFinish;
+          if (delta) {
+            emittedAny = true;
+            assembled += delta;
+            onDelta(delta);
+          }
+          return false;
+        };
+        try {
+          let doneSignal = false;
+          while (!doneSignal) {
+            if (outerSignal?.aborted) throw new FyError("aborted", "\u8BF7\u6C42\u5DF2\u53D6\u6D88");
+            const { value, done } = await reader.read();
+            if (done) break;
+            lineBuffer += decoder.decode(value, { stream: true });
+            const lines = lineBuffer.split(/\r?\n/);
+            lineBuffer = lines.pop() ?? "";
+            for (const line of lines) {
+              if (consumeLine(line)) {
+                doneSignal = true;
+                break;
+              }
+            }
+          }
+          lineBuffer += decoder.decode();
+          if (lineBuffer.trim()) consumeLine(lineBuffer);
+        } finally {
+          reader.releaseLock();
+        }
+        if (!assembled.trim()) {
+          throw new FyError("empty_response", "\u6A21\u578B\u8FD4\u56DE\u4E86\u7A7A\u54CD\u5E94", {
+            hint: "\u8BE5\u6A21\u578B\u53EF\u80FD\u4E0D\u9002\u5408\u7FFB\u8BD1\u4EFB\u52A1\uFF0C\u53EF\u7528 /model \u6362\u4E00\u4E2A\u6A21\u578B\u91CD\u8BD5\u3002"
+          });
+        }
+        return { text: assembled, finishReason, model: resolvedModel, streamed: true };
+      } catch (error) {
+        const fyError = this.toFyError(error, timedOut(), outerSignal);
+        if (emittedAny || !fyError.retryable || attempt === this.retry.maxRetries) throw fyError;
+        lastError = fyError;
+        const delayMs = backoffDelay(attempt, this.retry, { retryAfterMs, random: this.random });
+        this.onRetry?.({ attempt: attempt + 1, delayMs, reason: fyError.message });
+        await this.sleep(delayMs, outerSignal);
+      }
+    }
+    throw lastError ?? new FyError("api", "\u8BF7\u6C42\u5931\u8D25");
+  }
+  buildHttpError(status, rawBody) {
+    const code2 = errorCodeForStatus(status);
+    const secrets = this.apiKey ? [this.apiKey] : [];
+    const detail = truncate(redact(rawBody, secrets));
+    return new FyError(code2, `${this.providerName} \u63A5\u53E3\u8FD4\u56DE ${status}${detail ? `\uFF1A${detail}` : ""}`, {
+      status,
+      hint: hintForStatus(status, { providerName: this.providerName, envKey: this.envKey }),
+      retryable: status === 429 || status >= 500
+    });
   }
   async requestJson(method, route, body, outerSignal) {
     const url = `${this.baseUrl}${route}`;
@@ -2166,14 +2703,7 @@ var NvidiaClient = class {
         if (!response.ok) {
           const rawBody = await response.text().catch(() => "");
           retryAfterMs = parseRetryAfter(response.headers.get("retry-after"));
-          const code2 = errorCodeForStatus(response.status);
-          const secrets = this.apiKey ? [this.apiKey] : [];
-          const detail = truncate(redact(rawBody, secrets));
-          throw new FyError(code2, `${this.providerName} \u63A5\u53E3\u8FD4\u56DE ${response.status}${detail ? `\uFF1A${detail}` : ""}`, {
-            status: response.status,
-            hint: hintForStatus(response.status),
-            retryable: response.status === 429 || response.status >= 500
-          });
+          throw this.buildHttpError(response.status, rawBody);
         }
         const rawText = await response.text();
         try {
@@ -2563,8 +3093,58 @@ function recordTurn(ctx, source, outcome, sourceLanguage, targetLanguage, option
   for (const warning of outcome.warnings) warn(ctx.io, warning);
 }
 async function translateAndRecord(ctx, source, prefs, signal, options = {}) {
-  const outcome = await ctx.service.translate(source, prefs, signal);
-  recordTurn(ctx, source, outcome, prefs.sourceLanguage, prefs.targetLanguage, options);
+  const directionLabel = formatDirectionBadge(prefs.sourceLanguage, prefs.targetLanguage, null);
+  const canStream = ctx.io.isTTY && typeof ctx.service.supportsStreaming === "function" && ctx.service.supportsStreaming();
+  const spinner = startSpinner(ctx.io, "\u6B63\u5728\u7FFB\u8BD1\u2026");
+  let headerPrinted = false;
+  let streamedOutput = false;
+  let wroteRetryNewline = false;
+  const recentTurns = prefs.contextWindow !== false && ctx.session.turns.length > 0 && !options.showSource ? ctx.session.turns.slice(-2).map((turn) => ({ source: turn.source, translation: turn.translation })) : void 0;
+  try {
+    const outcome = await ctx.service.translate(
+      source,
+      prefs,
+      signal,
+      canStream ? {
+        recentTurns,
+        onToken: (delta) => {
+          if (!headerPrinted) {
+            spinner.stop();
+            translationSection(ctx.io, {
+              directionLabel,
+              sourcePreview: options.showSource ? source : void 0
+            });
+            headerPrinted = true;
+          }
+          streamedOutput = true;
+          ctx.io.stdout.write(delta);
+        },
+        onRetryNotice: (reason) => {
+          if (streamedOutput && !wroteRetryNewline) {
+            ctx.io.stdout.write("\n");
+            wroteRetryNewline = true;
+          }
+          spinner.stop();
+          dim(ctx.io, `\u21BA \u68C0\u6D4B\u5230\u672A\u5B8C\u6574\u8F6C\u6362\uFF08${reason}\uFF09\uFF0C\u6B63\u5728\u81EA\u52A8\u7EA0\u504F\u91CD\u8BD1\u2026`);
+        }
+      } : { recentTurns }
+    );
+    spinner.stop();
+    if (streamedOutput) {
+      if (outcome.corrected) {
+        translationSection(ctx.io, { directionLabel: `${directionLabel} \xB7 \u5DF2\u7EA0\u504F` });
+        emitTranslation(ctx.io, outcome.text);
+      } else {
+        ctx.io.stdout.write("\n");
+      }
+      ctx.session.record({ source, translation: outcome.text, targetLanguage: prefs.targetLanguage, at: Date.now() });
+      for (const warning of outcome.warnings) warn(ctx.io, warning);
+      return;
+    }
+    recordTurn(ctx, source, outcome, prefs.sourceLanguage, prefs.targetLanguage, options);
+  } finally {
+    spinner.stop();
+  }
 }
 async function retranslateLast(ctx, signal) {
   const last = ctx.session.last;
@@ -2672,27 +3252,63 @@ async function executeSlashIntent(intent, ctx, signal) {
       const effective = resolveEffectivePrefs(last.source, prefs, {
         targetLanguage: last.targetLanguage
       });
-      const outcome = await ctx.service.revise(
-        { source: last.source, translation: last.translation },
-        intent.instruction,
-        effective,
-        signal
-      );
-      recordTurn(ctx, last.source, outcome, effective.sourceLanguage, effective.targetLanguage, { showSource: true });
+      const directionLabel = formatDirectionBadge(effective.sourceLanguage, effective.targetLanguage, null);
+      const canStream = ctx.io.isTTY && typeof ctx.service.supportsStreaming === "function" && ctx.service.supportsStreaming();
+      const spinner = startSpinner(ctx.io, "\u6B63\u5728\u6DA6\u8272\u8BD1\u6587\u2026");
+      let headerPrinted = false;
+      let streamedOutput = false;
+      try {
+        const outcome = await ctx.service.revise(
+          { source: last.source, translation: last.translation },
+          intent.instruction,
+          effective,
+          signal,
+          canStream ? {
+            onToken: (delta) => {
+              if (!headerPrinted) {
+                spinner.stop();
+                translationSection(ctx.io, { directionLabel, sourcePreview: last.source });
+                headerPrinted = true;
+              }
+              streamedOutput = true;
+              ctx.io.stdout.write(delta);
+            }
+          } : void 0
+        );
+        spinner.stop();
+        if (streamedOutput) {
+          ctx.io.stdout.write("\n");
+          ctx.session.record({
+            source: last.source,
+            translation: outcome.text,
+            targetLanguage: effective.targetLanguage,
+            at: Date.now()
+          });
+          for (const warning of outcome.warnings) warn(ctx.io, warning);
+          return;
+        }
+        recordTurn(ctx, last.source, outcome, effective.sourceLanguage, effective.targetLanguage, { showSource: true });
+      } finally {
+        spinner.stop();
+      }
       return;
     }
   }
 }
 async function handleNaturalLanguage(line, ctx, signal) {
-  const fileRefs = extractFileReferences(line);
+  const trimmed = line.trim();
+  const fileRefs = extractFileReferences(trimmed);
   if (fileRefs.length > 0) {
-    if (!ctx.translateFile) {
-      throw new Error("\u5F53\u524D\u4F1A\u8BDD\u672A\u542F\u7528\u6587\u4EF6\u7FFB\u8BD1");
+    const rest = stripFileReferences(trimmed);
+    if (!rest || rest.startsWith("/")) {
+      if (!ctx.translateFile) {
+        throw new Error("\u5F53\u524D\u4F1A\u8BDD\u672A\u542F\u7528\u6587\u4EF6\u7FFB\u8BD1");
+      }
+      await ctx.translateFile(fileRefs, rest, signal);
+      return;
     }
-    await ctx.translateFile(fileRefs, stripFileReferences(line), signal);
-    return;
   }
-  const text = line.trim();
+  const text = trimmed;
   if (!text) {
     info(ctx.io, "\u8BF7\u8F93\u5165\u8981\u7FFB\u8BD1\u7684\u6587\u672C\uFF0C\u6216\u8F93\u5165 /help \u67E5\u770B\u7528\u6CD5\u3002");
     return;
@@ -2759,6 +3375,9 @@ var HELP_LINES = [
   "  /preset           \u5217\u51FA\u6587\u4F53\u9884\u8BBE",
   "  /preset <\u540D\u79F0>    \u5E94\u7528\u6587\u4F53\u9884\u8BBE",
   "  /preset save <\u540D\u79F0> \u5C06\u5F53\u524D\u6587\u4F53\u4FDD\u5B58\u4E3A\u672C\u6B21\u4F1A\u8BDD\u9884\u8BBE",
+  "  /copy (\u6216 /cp)    \u590D\u5236\u6700\u65B0\u4E00\u6761\u8BD1\u6587\u5230\u7CFB\u7EDF\u526A\u8D34\u677F",
+  "  /context [on|off] \u67E5\u770B\u6216\u5F00\u5173\u8DE8\u6BB5\u6ED1\u52A8\u4E0A\u4E0B\u6587\uFF08\u9ED8\u8BA4\u5F00\u542F\uFF0C\u4FDD\u6301\u672F\u8BED\u4E00\u81F4\uFF09",
+  "  /file <\u8DEF\u5F84>      \u7FFB\u8BD1\u672C\u5730\u6587\u4EF6\uFF08\u53EF\u8DDF\u65B9\u5411\u6307\u4EE4\uFF0C\u5982 /file README.md /\u7FFB\u8BD1\u6210\u82F1\u6587\uFF09",
   "  /status           \u67E5\u770B\u4F9B\u5E94\u5546\u3001\u6A21\u578B\u3001\u65B9\u5411\u3001\u6587\u4F53\u4E0E\u53EF\u8FDE\u901A\u6A21\u578B\u72B6\u6001",
   "  /clear            \u6E05\u7A7A\u5F53\u524D\u4F1A\u8BDD\u4E0A\u4E0B\u6587",
   "  /uninstall        \u6E05\u7406\u672C\u5730\u6B8B\u7559\u7F13\u5B58\u5E76\u67E5\u770B\u5B8C\u6574\u5378\u8F7D\u65B9\u5F0F",
@@ -2859,7 +3478,8 @@ async function showStatus(ctx) {
   );
   info(io, `\u6587\u4F53\uFF1A${describeStyle(prefs.style)}`);
   info(io, `\u4FDD\u7559\u89C4\u5219\uFF1A${prefs.preserve.length === 0 ? "\u65E0" : prefs.preserve.join("\uFF1B")}`);
-  info(io, `\u4F1A\u8BDD\u4E0A\u4E0B\u6587\uFF1A${session.turns.length} \u8F6E\uFF08/clear \u53EF\u6E05\u7A7A\uFF09`);
+  const ctxEnabled = prefs.contextWindow !== false;
+  info(io, `\u4F1A\u8BDD\u4E0A\u4E0B\u6587\uFF1A${session.turns.length} \u8F6E\uFF08\u8DE8\u6BB5\u53C2\u8003\uFF1A${ctxEnabled ? "\u5F00\u542F" : "\u5173\u95ED"}\uFF0C/context \u53EF\u5207\u6362\uFF0C/clear \u53EF\u6E05\u7A7A\uFF09`);
   const provider = ctx.getProvider?.();
   if (provider) {
     const keyStatus = provider.hasKey ? "\u5DF2\u914D\u7F6E API Key" : provider.requiresKey ? "\u672A\u914D\u7F6E API Key" : "\u514D\u5BC6\u94A5";
@@ -2901,6 +3521,39 @@ async function handleSlashCommand(line, ctx, signal) {
       ctx.session.clear();
       success(ctx.io, "\u5DF2\u6E05\u7A7A\u5F53\u524D\u4F1A\u8BDD\u4E0A\u4E0B\u6587\uFF08\u5F53\u524D\u7FFB\u8BD1\u65B9\u5411\u4E0E\u4FDD\u7559\u89C4\u5219\u4FDD\u6301\u4E0D\u53D8\uFF09");
       return { exit: false };
+    case "/copy":
+    case "/cp": {
+      const last = ctx.session.last;
+      if (!last) {
+        warn(ctx.io, "\u5F53\u524D\u4F1A\u8BDD\u8FD8\u6CA1\u6709\u53EF\u590D\u5236\u7684\u8BD1\u6587\u3002");
+        return { exit: false };
+      }
+      const writer = ctx.writeClipboard ?? writeClipboard;
+      await writer(last.translation);
+      success(ctx.io, `\u5DF2\u590D\u5236\u6700\u65B0\u8BD1\u6587\u5230\u526A\u8D34\u677F\uFF08${last.translation.length} \u5B57\uFF09`);
+      return { exit: false };
+    }
+    case "/context":
+    case "/ctx": {
+      const current = ctx.session.prefs.contextWindow !== false;
+      if (!arg) {
+        info(ctx.io, `\u8DE8\u6BB5\u6ED1\u52A8\u4E0A\u4E0B\u6587\uFF1A${current ? "\u5F00\u542F\uFF08\u643A\u5E26\u6700\u8FD1 2 \u8F6E\u53C2\u8003\u4EE5\u4FDD\u6301\u672F\u8BED\u4E00\u81F4\uFF09" : "\u5173\u95ED"}`);
+        dim(ctx.io, "\u7528\u6CD5\uFF1A/context on \u6216 /context off");
+        return { exit: false };
+      }
+      if (/^(?:on|true|1|开|开启)$/.test(arg)) {
+        ctx.session.prefs.contextWindow = true;
+        success(ctx.io, "\u5DF2\u5F00\u542F\u8DE8\u6BB5\u6ED1\u52A8\u4E0A\u4E0B\u6587\uFF08\u7FFB\u8BD1\u65B0\u6BB5\u843D\u65F6\u53C2\u8003\u6700\u8FD1 2 \u8F6E\u672F\u8BED\u4E0E\u8BED\u6C14\uFF09");
+        return { exit: false };
+      }
+      if (/^(?:off|false|0|关|关闭)$/.test(arg)) {
+        ctx.session.prefs.contextWindow = false;
+        success(ctx.io, "\u5DF2\u5173\u95ED\u8DE8\u6BB5\u6ED1\u52A8\u4E0A\u4E0B\u6587\uFF08\u6BCF\u6B21\u7FFB\u8BD1\u72EC\u7ACB\u5904\u7406\uFF0C\u4E0D\u9644\u5E26\u5386\u53F2\u53C2\u8003\uFF09");
+        return { exit: false };
+      }
+      warn(ctx.io, `\u65E0\u6CD5\u8BC6\u522B\u53C2\u6570\uFF1A${arg}\u3002\u7528\u6CD5\uFF1A/context on \u6216 /context off`);
+      return { exit: false };
+    }
     case "/preset": {
       const action = (rest[0] ?? "").toLowerCase();
       const name = rest[1] ?? "";
@@ -2970,6 +3623,27 @@ async function handleSlashCommand(line, ctx, signal) {
     case "/uninstall":
       await printUninstallGuide(ctx.io, { cleanCache: true });
       return { exit: false };
+    case "/file": {
+      const translateFile2 = ctx.turnCtx?.translateFile;
+      if (!translateFile2) {
+        warn(ctx.io, "\u5F53\u524D\u4E0A\u4E0B\u6587\u672A\u542F\u7528\u6587\u4EF6\u7FFB\u8BD1\u3002");
+        return { exit: false };
+      }
+      const rawArgs = trimmed.slice(command.length).trim();
+      if (!rawArgs) {
+        warn(ctx.io, "\u7528\u6CD5\uFF1A/file <\u6587\u4EF6\u8DEF\u5F84> [\u65B9\u5411\u6307\u4EE4]\uFF0C\u4F8B\u5982 /file README.md /\u7FFB\u8BD1\u6210\u82F1\u6587");
+        return { exit: false };
+      }
+      const quoted = /^(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+([\s\S]+))?$/.exec(rawArgs);
+      const filePath = (quoted?.[1] ?? quoted?.[2] ?? quoted?.[3] ?? "").trim();
+      const extraInstruction = (quoted?.[4] ?? "").trim();
+      if (!filePath) {
+        warn(ctx.io, "\u8BF7\u63D0\u4F9B\u6709\u6548\u7684\u6587\u4EF6\u8DEF\u5F84\u3002");
+        return { exit: false };
+      }
+      await translateFile2([{ raw: filePath, path: filePath }], extraInstruction, signal);
+      return { exit: false };
+    }
     default: {
       const body = trimmed.slice(1).trim();
       const slashIntent = parseSlashIntent(body);
@@ -3001,6 +3675,48 @@ async function handleSlashCommand(line, ctx, signal) {
 }
 
 // src/repl.ts
+var SLASH_COMPLETIONS = [
+  "/help",
+  "/model",
+  "/model refresh",
+  "/model test",
+  "/provider",
+  "/provider list",
+  "/lang",
+  "/to",
+  "/swap",
+  "/preset",
+  "/preset formal",
+  "/preset casual",
+  "/preset literal",
+  "/preset natural",
+  "/preset concise",
+  "/context",
+  "/context on",
+  "/context off",
+  "/copy",
+  "/file",
+  "/status",
+  "/clear",
+  "/uninstall",
+  "/exit",
+  "/\u6C49\u8BD1\u82F1",
+  "/\u82F1\u8BD1\u6C49",
+  "/\u4E2D\u82F1\u4E92\u8BD1",
+  "/\u518D\u6B63\u5F0F\u4E00\u70B9",
+  "/\u53E3\u8BED\u5316",
+  "/\u76F4\u8BD1",
+  "/\u610F\u8BD1",
+  "/\u7B80\u6D01",
+  "/\u6DA6\u8272",
+  "/\u91CD\u8BD1"
+];
+function completeSlashInput(line) {
+  if (!line.startsWith("/")) return [[], line];
+  const lower = line.toLowerCase();
+  const hits = SLASH_COMPLETIONS.filter((cmd) => cmd.toLowerCase().startsWith(lower));
+  return [hits.length > 0 ? hits : [...SLASH_COMPLETIONS], line];
+}
 function formatPrompt(prefs) {
   return `[${formatDirectionBadge(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}] > `;
 }
@@ -3032,28 +3748,30 @@ async function runRepl(deps) {
   const providerName = commandCtx.getProvider?.().name;
   heading(io, providerName ? `fy \xB7 AI \u7FFB\u8BD1\uFF08${providerName}\uFF09` : "fy \xB7 AI \u7FFB\u8BD1");
   info(io, `\u6A21\u578B\uFF1A${currentModel ?? "\u672A\u9009\u62E9"}${latencyText}${poolText} \xB7 \u5F53\u524D\u65B9\u5411\uFF1A${directionText}`);
-  dim(io, "\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u4E0D\u5E26 / \u76F4\u63A5\u7FFB\u8BD1\uFF0C\u52A0 / \u4E0B\u6307\u4EE4\uFF08/\u6C49\u8BD1\u82F1\u3001/\u82F1\u8BD1\u6C49\u3001/\u4E2D\u82F1\u4E92\u8BD1\u3001/provider\u3001/uninstall\u3001/help\uFF09");
+  dim(io, '\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u4E0D\u5E26 / \u76F4\u63A5\u7FFB\u8BD1\uFF0C\u52A0 / \u4E0B\u6307\u4EE4\uFF08Tab \u81EA\u52A8\u8865\u5168\uFF0C\u8F93\u5165 """ \u8FDB\u5165\u591A\u884C\u6A21\u5F0F\uFF0C/help \u67E5\u770B\u5E2E\u52A9\uFF09');
   sessionDivider(io);
   info(io, "");
   const rl = readline.createInterface({
     input: input2,
     output: io.stderr,
     terminal: io.isTTY,
-    prompt: formatPrompt(deps.session.prefs)
+    prompt: formatPrompt(deps.session.prefs),
+    completer: completeSlashInput
   });
   let inFlight = null;
   let exiting = false;
   let buffer = [];
+  let multilineDraft = null;
   let timer = null;
   let queue = Promise.resolve();
   let lastSigint = 0;
   let settled = false;
-  async function processLine(line) {
+  async function processLine(line, forceTranslate = false) {
     const text = line.trim();
     if (!text) return false;
     try {
       inFlight = new AbortController();
-      if (text.startsWith("/")) {
+      if (!forceTranslate && text.startsWith("/")) {
         const result = await handleSlashCommand(text, commandCtx, inFlight.signal);
         if (result.exit) {
           exiting = true;
@@ -3071,6 +3789,13 @@ async function runRepl(deps) {
     }
   }
   function onSigint() {
+    if (multilineDraft !== null) {
+      multilineDraft = null;
+      warn(io, "\u5DF2\u53D6\u6D88\u591A\u884C\u8F93\u5165\u8349\u7A3F");
+      rl.setPrompt(formatPrompt(deps.session.prefs));
+      rl.prompt();
+      return;
+    }
     if (inFlight) {
       inFlight.abort();
       warn(io, "\u5DF2\u53D6\u6D88\u5F53\u524D\u8BF7\u6C42");
@@ -3096,12 +3821,12 @@ async function runRepl(deps) {
       input2.pause?.();
       resolve2(code2);
     }
-    function flush() {
+    function flush(forceTranslate = false) {
       timer = null;
       if (buffer.length === 0) return;
       const line = buffer.join("\n");
       buffer = [];
-      queue = queue.then(() => processLine(line)).then((handled) => {
+      queue = queue.then(() => processLine(line, forceTranslate)).then((handled) => {
         rl.setPrompt(formatPrompt(deps.session.prefs));
         if (exiting) {
           rl.close();
@@ -3120,6 +3845,36 @@ async function runRepl(deps) {
     }
     rl.on("line", (line) => {
       const trimmed = line.trim();
+      if (multilineDraft !== null) {
+        if (trimmed === '"""') {
+          const payload = multilineDraft.join("\n");
+          multilineDraft = null;
+          rl.setPrompt(formatPrompt(deps.session.prefs));
+          if (!payload.trim()) {
+            dim(io, "\u591A\u884C\u8F93\u5165\u4E3A\u7A7A\uFF0C\u5DF2\u53D6\u6D88\u3002");
+            rl.prompt();
+            return;
+          }
+          buffer.push(payload);
+          flush(true);
+          return;
+        }
+        multilineDraft.push(line);
+        rl.prompt();
+        return;
+      }
+      if (trimmed === '"""') {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (buffer.length > 0) flush();
+        multilineDraft = [];
+        dim(io, '\u5DF2\u8FDB\u5165\u591A\u884C\u8F93\u5165\u6A21\u5F0F\uFF0C\u7C98\u8D34\u6216\u8F93\u5165\u591A\u884C\u6B63\u6587\u540E\u5355\u72EC\u8F93\u5165 """ \u63D0\u4EA4\uFF08Ctrl+C \u53D6\u6D88\uFF09');
+        rl.setPrompt("... > ");
+        rl.prompt();
+        return;
+      }
       if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
         if (timer) {
           clearTimeout(timer);
@@ -3137,6 +3892,10 @@ async function runRepl(deps) {
       if (timer) {
         clearTimeout(timer);
         timer = null;
+      }
+      if (multilineDraft && multilineDraft.length > 0) {
+        buffer.push(multilineDraft.join("\n"));
+        multilineDraft = null;
       }
       flush();
       queue.then(() => finish(0)).catch(() => finish(1));
@@ -3192,6 +3951,8 @@ async function probeAndFilterModels(deps, options = {}) {
       timeoutMs: deps.probeTimeoutMs,
       signal: options.signal,
       extraModels: options.extraModels,
+      models: options.models,
+      maxCandidates: options.maxCandidates,
       secondaryTargetLanguage,
       onProgress: (progress) => {
         if (silent || !deps.io.isTTY || progress.total <= 1) return;
@@ -3212,19 +3973,23 @@ async function probeAndFilterModels(deps, options = {}) {
   deps.catalog.setModels(reachableModels, result.fetchedAt);
   await deps.probes.replaceAll(reachableRecords);
   if (!silent) {
+    const notes = [];
+    if (result.skippedNonChatCount > 0) notes.push(`\u5DF2\u8DF3\u8FC7 ${result.skippedNonChatCount} \u4E2A\u975E\u5BF9\u8BDD\u6A21\u578B`);
+    if (result.cappedCount > 0) notes.push(`\u5176\u4F59 ${result.cappedCount} \u4E2A\u53EF\u7528 /model refresh \u5168\u91CF\u63A2\u6D4B`);
+    const noteText = notes.length > 0 ? `\uFF08${notes.join("\uFF0C")}\uFF09` : "";
     if (result.reachable.length > 0) {
       if (result.total === 1) {
         const only = result.reachable[0];
         const latency = only?.record.latencyMs !== void 0 ? `\uFF08${only.record.latencyMs}ms\uFF09` : "";
-        success(deps.io, `\u6A21\u578B\u8FDE\u901A\u6027\u6B63\u5E38\uFF1A${only?.model.id ?? ""}${latency}`);
+        success(deps.io, `\u6A21\u578B\u8FDE\u901A\u6027\u6B63\u5E38\uFF1A${only?.model.id ?? ""}${latency}${noteText}`);
       } else {
         success(
           deps.io,
-          `\u8FDE\u901A\u6027\u68C0\u6D4B\u5B8C\u6210\uFF1A\u5171 ${result.total} \u4E2A\u6A21\u578B\uFF0C\u4FDD\u7559 ${result.reachable.length} \u4E2A\u53EF\u8FDE\u901A\u6A21\u578B`
+          `\u8FDE\u901A\u6027\u68C0\u6D4B\u5B8C\u6210\uFF1A\u5171 ${result.total} \u4E2A\u6A21\u578B\uFF0C\u4FDD\u7559 ${result.reachable.length} \u4E2A\u53EF\u8FDE\u901A\u6A21\u578B${noteText}`
         );
       }
     } else {
-      warn(deps.io, `\u8FDE\u901A\u6027\u68C0\u6D4B\u5B8C\u6210\uFF1A\u5171 ${result.total} \u4E2A\u6A21\u578B\uFF0C0 \u4E2A\u53EF\u8FDE\u901A`);
+      warn(deps.io, `\u8FDE\u901A\u6027\u68C0\u6D4B\u5B8C\u6210\uFF1A\u5171 ${result.total} \u4E2A\u6A21\u578B\uFF0C0 \u4E2A\u53EF\u8FDE\u901A${noteText}`);
     }
   }
   return result;
@@ -3374,6 +4139,12 @@ function parseProbeConcurrency(value) {
   if (!Number.isInteger(parsed) || parsed < 1 || parsed > 16) return DEFAULT_PROBE_CONCURRENCY;
   return parsed;
 }
+function parseProbeLimit(value) {
+  if (!value) return DEFAULT_STARTUP_PROBE_LIMIT;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 0) return DEFAULT_STARTUP_PROBE_LIMIT;
+  return parsed === 0 ? void 0 : parsed;
+}
 function parsePositiveInt(value, fallback, min, max, flag) {
   if (!value) return fallback;
   const parsed = Number(value);
@@ -3384,7 +4155,7 @@ function parsePositiveInt(value, fallback, min, max, flag) {
 }
 function buildProgram(io) {
   const program = new Command();
-  program.name("fy").description("\u4F1A\u8BDD\u5F0F AI \u7FFB\u8BD1\u547D\u4EE4\u884C\u5DE5\u5177\uFF08\u652F\u6301\u81EA\u5B9A\u4E49\u4EFB\u610F OpenAI \u517C\u5BB9\u4F9B\u5E94\u5546\uFF09").version(VERSION, "-V, --version", "\u663E\u793A\u7248\u672C\u53F7").argument("[instruction...]", "\u9996\u6761\u6307\u4EE4\u6216\u5F85\u7FFB\u8BD1\u6587\u672C").option("-p, --print", "\u975E\u4EA4\u4E92\u6A21\u5F0F\uFF1A\u8F93\u51FA\u8BD1\u6587\u540E\u9000\u51FA\uFF0C\u9002\u5408\u811A\u672C\u4E0E\u7BA1\u9053").option("-t, --to <language>", "\u76EE\u6807\u8BED\u8A00\uFF08\u540D\u79F0\u6216\u4EE3\u7801\uFF0C\u5982 \u65E5\u8BED / ja\uFF09").option("-f, --from <language>", "\u6E90\u8BED\u8A00\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF0C\u53EF\u7528 auto\uFF09").option("-m, --model <id>", "\u6307\u5B9A\u6A21\u578B ID").option("--provider <name>", "\u6A21\u578B\u4F9B\u5E94\u5546\uFF1Anvidia / deepseek / openai / siliconflow / openrouter / ollama / custom").option("--base-url <url>", "\u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9 API \u57FA\u5730\u5740\uFF08Base URL\uFF09").option("--api-key <key>", "\u672C\u6B21\u4F7F\u7528\u7684 API Key\uFF08\u4E0D\u843D\u76D8\uFF1B\u5EFA\u8BAE\u4F18\u5148\u901A\u8FC7\u73AF\u5883\u53D8\u91CF\u914D\u7F6E\uFF09").option("--timeout <ms>", "\u5355\u6B21\u8BF7\u6C42\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 120000\uFF09").option("--refresh-models", "\u517C\u5BB9\u9009\u9879\uFF08\u4EA4\u4E92\u542F\u52A8\u9ED8\u8BA4\u5B9E\u65F6\u62C9\u53D6\u5E76\u68C0\u6D4B\u53EF\u8FDE\u901A\u6A21\u578B\uFF09").option("--uninstall", "\u6E05\u7406\u672C\u5730\u6B8B\u7559\u7F13\u5B58\u5E76\u663E\u793A\u5B8C\u6574\u5378\u8F7D\u65B9\u6CD5").option("-i, --input <file>", "\u8F93\u5165\u6587\u4EF6\uFF08\u4E5F\u53EF\u7528 @\u6587\u4EF6\u8DEF\u5F84\uFF09").option("-o, --output <file>", "\u8F93\u51FA\u6587\u4EF6\uFF08\u9ED8\u8BA4\u53E6\u5B58\u4E3A <\u539F\u540D>.<\u76EE\u6807\u8BED\u8A00><\u6269\u5C55\u540D>\uFF09").option("--glossary <file>", "\u672F\u8BED\u8868 JSON \u6587\u4EF6").option("--preset <name>", "\u6587\u4F53\u9884\u8BBE\uFF1Aformal / casual / literal / natural / concise \u6216\u81EA\u5B9A\u4E49\u9884\u8BBE").option("--concurrency <n>", "\u6587\u4EF6\u7FFB\u8BD1\u5E76\u53D1\u6570\uFF0C1\u20138\uFF08\u9ED8\u8BA4 3\uFF09").option("--chunk-chars <n>", "\u957F\u6587\u672C\u5206\u7247\u5B57\u7B26\u9884\u7B97\uFF08\u9ED8\u8BA4 4000\uFF09").option("--resume", "\u4ECE\u8F93\u51FA\u6587\u4EF6\u65C1\u7684\u68C0\u67E5\u70B9\u65AD\u70B9\u7EED\u8DD1").option("--review", "\u7FFB\u8BD1\u5B8C\u6210\u540E\u8FDB\u884C\u53EF\u9009\u4E8C\u6B21\u5BA1\u6821").option("--report <file>", "\u5C06\u8D28\u91CF\u62A5\u544A\u5199\u5165 JSON \u6587\u4EF6").option("--overwrite", "\u660E\u786E\u786E\u8BA4\u8986\u76D6\u5DF2\u5B58\u5728\u7684\u8F93\u51FA\u6587\u4EF6").helpOption("-h, --help", "\u663E\u793A\u5E2E\u52A9").allowExcessArguments(false).exitOverride();
+  program.name("fy").description("\u4F1A\u8BDD\u5F0F AI \u7FFB\u8BD1\u547D\u4EE4\u884C\u5DE5\u5177\uFF08\u652F\u6301\u81EA\u5B9A\u4E49\u4EFB\u610F OpenAI \u517C\u5BB9\u4F9B\u5E94\u5546\uFF09").version(VERSION, "-V, --version", "\u663E\u793A\u7248\u672C\u53F7").argument("[instruction...]", "\u9996\u6761\u6307\u4EE4\u6216\u5F85\u7FFB\u8BD1\u6587\u672C").option("-p, --print", "\u975E\u4EA4\u4E92\u6A21\u5F0F\uFF1A\u8F93\u51FA\u8BD1\u6587\u540E\u9000\u51FA\uFF0C\u9002\u5408\u811A\u672C\u4E0E\u7BA1\u9053").option("--clip", "\u4ECE\u7CFB\u7EDF\u526A\u8D34\u677F\u8BFB\u53D6\u5F85\u7FFB\u8BD1\u6587\u672C\uFF0C\u7FFB\u8BD1\u540E\u8F93\u51FA\u5E76\u5199\u56DE\u526A\u8D34\u677F").option("-t, --to <language>", "\u76EE\u6807\u8BED\u8A00\uFF08\u540D\u79F0\u6216\u4EE3\u7801\uFF0C\u5982 \u65E5\u8BED / ja\uFF09").option("-f, --from <language>", "\u6E90\u8BED\u8A00\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF0C\u53EF\u7528 auto\uFF09").option("-m, --model <id>", "\u6307\u5B9A\u6A21\u578B ID").option("--provider <name>", "\u6A21\u578B\u4F9B\u5E94\u5546\uFF1Anvidia / deepseek / openai / siliconflow / openrouter / ollama / custom").option("--base-url <url>", "\u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9 API \u57FA\u5730\u5740\uFF08Base URL\uFF09").option("--api-key <key>", "\u672C\u6B21\u4F7F\u7528\u7684 API Key\uFF08\u4E0D\u843D\u76D8\uFF1B\u5EFA\u8BAE\u4F18\u5148\u901A\u8FC7\u73AF\u5883\u53D8\u91CF\u914D\u7F6E\uFF09").option("--timeout <ms>", "\u5355\u6B21\u8BF7\u6C42\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 120000\uFF09").option("--refresh-models", "\u517C\u5BB9\u9009\u9879\uFF08\u4EA4\u4E92\u542F\u52A8\u9ED8\u8BA4\u5B9E\u65F6\u62C9\u53D6\u5E76\u68C0\u6D4B\u53EF\u8FDE\u901A\u6A21\u578B\uFF09").option("--uninstall", "\u6E05\u7406\u672C\u5730\u6B8B\u7559\u7F13\u5B58\u5E76\u663E\u793A\u5B8C\u6574\u5378\u8F7D\u65B9\u6CD5").option("-i, --input <file>", "\u8F93\u5165\u6587\u4EF6\uFF08\u4E5F\u53EF\u7528 @\u6587\u4EF6\u8DEF\u5F84\uFF09").option("-o, --output <file>", "\u8F93\u51FA\u6587\u4EF6\uFF08\u9ED8\u8BA4\u53E6\u5B58\u4E3A <\u539F\u540D>.<\u76EE\u6807\u8BED\u8A00><\u6269\u5C55\u540D>\uFF09").option("--glossary <file>", "\u672F\u8BED\u8868 JSON \u6587\u4EF6").option("--preset <name>", "\u6587\u4F53\u9884\u8BBE\uFF1Aformal / casual / literal / natural / concise \u6216\u81EA\u5B9A\u4E49\u9884\u8BBE").option("--concurrency <n>", "\u6587\u4EF6\u7FFB\u8BD1\u5E76\u53D1\u6570\uFF0C1\u20138\uFF08\u9ED8\u8BA4 3\uFF09").option("--chunk-chars <n>", "\u957F\u6587\u672C\u5206\u7247\u5B57\u7B26\u9884\u7B97\uFF08\u9ED8\u8BA4 4000\uFF09").option("--resume", "\u4ECE\u8F93\u51FA\u6587\u4EF6\u65C1\u7684\u68C0\u67E5\u70B9\u65AD\u70B9\u7EED\u8DD1").option("--review", "\u7FFB\u8BD1\u5B8C\u6210\u540E\u8FDB\u884C\u53EF\u9009\u4E8C\u6B21\u5BA1\u6821").option("--bilingual", "\u6587\u4EF6\u6A21\u5F0F\u8F93\u51FA\u53CC\u8BED\u5BF9\u7167 Markdown\uFF08\u539F\u6587\u5F15\u7528\u5757 + \u8BD1\u6587\u4EA4\u66FF\uFF09").option("--report <file>", "\u5C06\u8D28\u91CF\u62A5\u544A\u5199\u5165 JSON \u6587\u4EF6").option("--overwrite", "\u660E\u786E\u786E\u8BA4\u8986\u76D6\u5DF2\u5B58\u5728\u7684\u8F93\u51FA\u6587\u4EF6").helpOption("-h, --help", "\u663E\u793A\u5E2E\u52A9").allowExcessArguments(false).exitOverride();
   program.configureOutput({
     writeOut: (text) => io.stdout.write(text),
     writeErr: (text) => io.stderr.write(text)
@@ -3458,19 +4229,21 @@ function applySettingsIntent(prefs, instruction) {
 }
 function createClientsForProvider(provider, io, deps, timeoutMs, probeTimeoutMs) {
   const allowEmptyKey = !provider.requiresKey;
-  const client = new NvidiaClient({
+  const client = new OpenAICompatClient({
     apiKey: provider.apiKey,
     baseUrl: provider.baseUrl,
     providerName: provider.name,
+    envKey: provider.envKey,
     allowEmptyKey,
     fetchImpl: deps.fetchImpl,
     timeoutMs,
     onRetry: (event) => dim(io, `\u7B2C ${event.attempt} \u6B21\u91CD\u8BD5\uFF08${event.delayMs}ms \u540E\uFF09\uFF1A${event.reason}`)
   });
-  const probeClient = new NvidiaClient({
+  const probeClient = new OpenAICompatClient({
     apiKey: provider.apiKey,
     baseUrl: provider.baseUrl,
     providerName: provider.name,
+    envKey: provider.envKey,
     allowEmptyKey,
     fetchImpl: deps.fetchImpl,
     timeoutMs: probeTimeoutMs,
@@ -3494,6 +4267,7 @@ async function runFileTranslation(io, deps, prefs, client, inputPath, options, s
     chunkChars,
     resume: options.resume,
     review: options.review,
+    bilingual: options.bilingual,
     reportPath: options.report,
     overwrite: options.overwrite,
     interactive: deps.interactiveOverride ?? Boolean(deps.stdout.isTTY),
@@ -3506,12 +4280,20 @@ async function runFileTranslation(io, deps, prefs, client, inputPath, options, s
   return 0;
 }
 async function runPrintMode(io, deps, prefs, client, instruction, options) {
-  const instructionRefs = extractFileReferences(instruction);
+  const rawInstructionRefs = extractFileReferences(instruction);
+  const instructionRemainder = stripFileReferences(instruction);
+  const instructionRefs = rawInstructionRefs.length > 0 && (!instructionRemainder || instructionRemainder.startsWith("/")) ? rawInstructionRefs : [];
   const hasExplicitFileInput = Boolean(options.input) || instructionRefs.length > 0;
-  const stdinText = deps.stdin.isTTY || hasExplicitFileInput ? "" : await readAll(deps.stdin);
+  const stdinText = deps.stdin.isTTY || hasExplicitFileInput || Boolean(options.clip) ? "" : await readAll(deps.stdin);
   const refs = options.input ? [{ raw: options.input, path: options.input }] : [];
   refs.push(...instructionRefs);
-  if (refs.length === 0) refs.push(...extractFileReferences(stdinText));
+  if (refs.length === 0) {
+    const rawStdinRefs = extractFileReferences(stdinText);
+    const stdinRemainder = stripFileReferences(stdinText);
+    if (rawStdinRefs.length > 0 && (!stdinRemainder || stdinRemainder.startsWith("/"))) {
+      refs.push(...rawStdinRefs);
+    }
+  }
   const uniqueRefs = [...new Map(refs.map((ref) => [ref.path, ref])).values()];
   if (uniqueRefs.length > 0) {
     if (uniqueRefs.length > 1) {
@@ -3531,14 +4313,26 @@ async function runPrintMode(io, deps, prefs, client, instruction, options) {
     }
     return await runFileTranslation(io, deps, effective2, client, uniqueRefs[0].path, options);
   }
-  if (options.output || options.resume || options.report || options.overwrite) {
-    throw new FyError("usage", "--output / --resume / --report / --overwrite \u4EC5\u7528\u4E8E\u6587\u4EF6\u6A21\u5F0F", {
+  if (options.output || options.resume || options.report || options.overwrite || options.bilingual) {
+    throw new FyError("usage", "--output / --resume / --report / --overwrite / --bilingual \u4EC5\u7528\u4E8E\u6587\u4EF6\u6A21\u5F0F", {
       hint: "\u8BF7\u7528 -i <\u6587\u4EF6> \u6216 @\u6587\u4EF6\u8DEF\u5F84 \u6307\u5B9A\u8F93\u5165\u6587\u4EF6\u3002"
     });
   }
   let effective = prefs;
   let payload = stdinText;
   let settingsMessage = "";
+  if (options.clip) {
+    const reader = deps.readClipboardImpl ?? readClipboard;
+    payload = await reader();
+    if (!payload.trim()) {
+      throw new FyError("usage", "\u7CFB\u7EDF\u526A\u8D34\u677F\u4E3A\u7A7A\uFF0C\u6CA1\u6709\u53EF\u7FFB\u8BD1\u7684\u6587\u672C", {
+        hint: "\u8BF7\u5148\u590D\u5236\u8981\u7FFB\u8BD1\u7684\u5185\u5BB9\uFF0C\u518D\u8FD0\u884C fy --clip\u3002"
+      });
+    }
+    if (!options.to && !options.from) {
+      effective = { ...effective, autoPair: ["zh", "en"] };
+    }
+  }
   if (instruction) {
     const intent = routeIntent(instruction);
     if (intent.kind === "translate") {
@@ -3578,6 +4372,11 @@ async function runPrintMode(io, deps, prefs, client, instruction, options) {
   }
   io.stdout.write(`${outcome.text}
 `);
+  if (options.clip) {
+    const writer = deps.writeClipboardImpl ?? writeClipboard;
+    await writer(outcome.text);
+    dim(io, "\u5DF2\u5C06\u8BD1\u6587\u5199\u56DE\u7CFB\u7EDF\u526A\u8D34\u677F\u3002");
+  }
   for (const warning of outcome.warnings) dim(io, warning);
   return 0;
 }
@@ -3608,25 +4407,29 @@ async function main(deps) {
   }
   try {
     const prefs = createFreshPreferences();
-    if (options.to) prefs.targetLanguage = resolveLanguageOption(options.to, "\u76EE\u6807\u8BED\u8A00");
+    const targetOption = options.to?.trim() || deps.env.FY_TO?.trim() || void 0;
+    const presetOption = options.preset?.trim() || deps.env.FY_PRESET?.trim() || void 0;
+    const glossaryOption = options.glossary?.trim() || deps.env.FY_GLOSSARY?.trim() || void 0;
+    if (targetOption) prefs.targetLanguage = resolveLanguageOption(targetOption, "\u76EE\u6807\u8BED\u8A00");
     if (options.from) prefs.sourceLanguage = resolveLanguageOption(options.from, "\u6E90\u8BED\u8A00");
-    const explicitModel = options.model?.trim() || null;
+    const explicitModel = options.model?.trim() || deps.env.FY_MODEL?.trim() || null;
     if (explicitModel) prefs.model = explicitModel;
-    if (options.preset) {
-      const style = resolveStylePreset(prefs, options.preset);
+    if (presetOption) {
+      const style = resolveStylePreset(prefs, presetOption);
       if (!style) {
-        throw new FyError("usage", `\u672A\u77E5\u6587\u4F53\u9884\u8BBE\uFF1A${options.preset}`, {
+        throw new FyError("usage", `\u672A\u77E5\u6587\u4F53\u9884\u8BBE\uFF1A${presetOption}`, {
           hint: "\u5185\u7F6E\u9884\u8BBE\uFF1Aformal / casual / literal / natural / concise\uFF1B\u81EA\u5B9A\u4E49\u9884\u8BBE\u53EF\u5728\u4F1A\u8BDD\u4E2D\u7528 /preset save <\u540D\u79F0> \u521B\u5EFA\u3002"
         });
       }
       prefs.style = style;
     }
-    if (options.glossary) prefs.glossary = mergeGlossary(prefs.glossary ?? {}, await loadGlossary(options.glossary));
+    if (glossaryOption) prefs.glossary = mergeGlossary(prefs.glossary ?? {}, await loadGlossary(glossaryOption));
     if (options.review) prefs.review = true;
-    const printMode = Boolean(options.print) || !stdinIsTTY || Boolean(options.input);
+    const printMode = Boolean(options.print) || Boolean(options.clip) || !stdinIsTTY || Boolean(options.input);
     const timeoutMs = parseTimeout(options.timeout ?? deps.env.FY_CLI_TIMEOUT_MS);
     const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
     const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
+    const startupProbeLimit = parseProbeLimit(deps.env.FY_CLI_PROBE_LIMIT);
     let activeProvider = resolveProviderConfig(
       {
         provider: options.provider,
@@ -3645,7 +4448,7 @@ async function main(deps) {
       const { client } = createClientsForProvider(activeProvider, io, deps, timeoutMs, probeTimeoutMs);
       return await runPrintMode(io, deps, prefs, client, instruction, options);
     }
-    if (!options.to && !options.from) {
+    if (!targetOption && !options.from) {
       prefs.autoPair = ["zh", "en"];
     }
     clearScreen(io);
@@ -3664,7 +4467,8 @@ async function main(deps) {
     let clients = createClientsForProvider(currentProvider, io, deps, timeoutMs, probeTimeoutMs);
     const dynamicClient = {
       listModels: (signal) => clients.client.listModels(signal),
-      chat: (request, signal) => clients.client.chat(request, signal)
+      chat: (request, signal) => clients.client.chat(request, signal),
+      chatStream: (request, onDelta, signal) => clients.client.chatStream ? clients.client.chatStream(request, onDelta, signal) : clients.client.chat(request, signal).then((res) => ({ ...res, streamed: false }))
     };
     const dynamicProbeClient = {
       listModels: (signal) => clients.probeClient.listModels(signal),
@@ -3693,9 +4497,15 @@ async function main(deps) {
       };
       process.on("SIGINT", onProbeSigint);
       try {
+        if (targetExplicitModel) {
+          return await probeAndFilterModels(selectorDeps, {
+            signal: probeAbort.signal,
+            models: [{ id: targetExplicitModel, ownedBy: null }]
+          });
+        }
         return await probeAndFilterModels(selectorDeps, {
           signal: probeAbort.signal,
-          extraModels: targetExplicitModel ? [targetExplicitModel] : void 0
+          maxCandidates: startupProbeLimit
         });
       } finally {
         process.removeListener("SIGINT", onProbeSigint);
@@ -3708,6 +4518,16 @@ async function main(deps) {
           status: 401,
           hint: `API Key \u65E0\u6548\u6216\u5DF2\u8FC7\u671F\u3002\u8BF7\u68C0\u67E5 ${currentProvider.name} \u7684\u5BC6\u94A5\u914D\u7F6E\uFF08${currentProvider.envKey}\uFF09\u3002`
         });
+      }
+      if (explicitModel) {
+        const failed = discovery.records[explicitModel];
+        throw new FyError(
+          "model",
+          `\u6307\u5B9A\u6A21\u578B ${explicitModel} \u5F53\u524D\u4E0D\u53EF\u8FDE\u901A${failed?.detail ? `\uFF1A${failed.detail}` : ""}`,
+          {
+            hint: "\u53BB\u6389 -m / FY_MODEL \u8BA9 fy \u81EA\u52A8\u9009\u7528\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u6216\u66F4\u6362\u5176\u4ED6\u53EF\u8FDE\u901A\u6A21\u578B\u3002"
+          }
+        );
       }
       throw new FyError("model", `\u672A\u4ECE ${currentProvider.name} \u68C0\u6D4B\u5230\u4EFB\u4F55\u53EF\u8FDE\u901A\u6A21\u578B`, {
         hint: "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u3001\u4EE3\u7406\u8BBE\u7F6E\u3001Base URL \u6216 API Key \u6743\u9650\u540E\u91CD\u8BD5\u3002"
@@ -3784,7 +4604,8 @@ async function main(deps) {
           return false;
         }
       },
-      savePrefs
+      savePrefs,
+      writeClipboard: deps.writeClipboardImpl ?? writeClipboard
     };
     return await runRepl({
       io,
