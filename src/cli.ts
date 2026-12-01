@@ -341,7 +341,14 @@ async function runPrintMode(
       ? rawInstructionRefs
       : [];
   const hasExplicitFileInput = Boolean(options.input) || instructionRefs.length > 0;
-  const stdinText = deps.stdin.isTTY || hasExplicitFileInput || Boolean(options.clip) ? '' : await readAll(deps.stdin);
+  const instructionIntent = instruction ? routeIntent(instruction) : null;
+  const hasDirectTextPayload = Boolean(
+    instructionIntent && instructionIntent.kind === 'translate' && instructionIntent.text.trim(),
+  );
+  const stdinText =
+    deps.stdin.isTTY || hasExplicitFileInput || Boolean(options.clip) || hasDirectTextPayload
+      ? ''
+      : await readAll(deps.stdin);
   const refs: FileReference[] = options.input ? [{ raw: options.input, path: options.input }] : [];
   refs.push(...instructionRefs);
   if (refs.length === 0) {

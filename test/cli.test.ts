@@ -304,6 +304,23 @@ describe('print mode', () => {
     expect(written).toEqual(['你好，剪贴板']);
     expect(result.err).toContain('写回系统剪贴板');
   });
+
+  it('does not block on an unclosed non-TTY stdin when -p already has text argument', async () => {
+    const stdout = memoryStream();
+    const stderr = memoryStream();
+    const openStdin = fakeStdin(false); // intentionally NOT ended
+    const code = await main({
+      argv: ['node', 'fy', '-p', 'Hello world', '-m', 'test/model'],
+      env: { NVIDIA_API_KEY: KEY },
+      stdout,
+      stderr,
+      stdin: openStdin,
+      fetchImpl: okFetch('你好，世界'),
+    });
+    openStdin.end();
+    expect(code).toBe(0);
+    expect(stdout.text()).toBe('你好，世界\n');
+  });
 });
 
 describe('print mode error codes', () => {
