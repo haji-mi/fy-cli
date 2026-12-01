@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_PREFERENCES, savePreferences } from '../src/config.js';
-import { main } from '../src/cli.js';
+import { main, type CliDeps } from '../src/cli.js';
 import type { FetchLike } from '../src/nvidia.js';
 import { catalogCachePath, configPath, probeCachePath } from '../src/paths.js';
 import type { ResolvedProvider } from '../src/providers.js';
@@ -41,6 +41,7 @@ interface RunOptions {
   probeTimeoutMs?: number;
   readClipboardImpl?: () => Promise<string>;
   writeClipboardImpl?: (text: string) => Promise<void>;
+  ensureLmStudioImpl?: CliDeps['ensureLmStudioImpl'];
 }
 
 async function run(args: string[], options: RunOptions = {}) {
@@ -66,6 +67,7 @@ async function run(args: string[], options: RunOptions = {}) {
     probeTimeoutMs: options.probeTimeoutMs,
     readClipboardImpl: options.readClipboardImpl,
     writeClipboardImpl: options.writeClipboardImpl,
+    ensureLmStudioImpl: options.ensureLmStudioImpl,
   });
   if (options.stdinLines) {
     for (const line of options.stdinLines) {
@@ -165,6 +167,29 @@ describe('missing configuration & custom providers', () => {
     expect(result.out).toBe('你好\n');
     expect(seenUrl).toBe('http://127.0.0.1:11434/v1/chat/completions');
     expect(seenAuth).toBe('');
+  });
+
+  it('bridges local LM Studio / HY-MT via --hy without requiring API key or -m', async () => {
+    let seenUrl = '';
+    let seenModel = '';
+    const result = await run(['--hy', '-p', 'Hello'], {
+      env: { NVIDIA_API_KEY: undefined },
+      ensureLmStudioImpl: async () => ({
+        baseUrl: 'http://127.0.0.1:1235/v1',
+        modelId: 'hy-mt3-1.8b',
+        autoStarted: true,
+        autoLoaded: true,
+      }),
+      fetchImpl: async (url, init) => {
+        seenUrl = url;
+        seenModel = (JSON.parse(String(init.body)) as { model: string }).model;
+        return chatResponse('你好');
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.out).toBe('你好\n');
+    expect(seenUrl).toBe('http://127.0.0.1:1235/v1/chat/completions');
+    expect(seenModel).toBe('hy-mt3-1.8b');
   });
 
   it('asks for a model in direct -p mode when -m is omitted even if legacy config exists', async () => {

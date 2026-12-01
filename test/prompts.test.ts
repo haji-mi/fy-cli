@@ -72,6 +72,22 @@ describe('buildTranslationMessages', () => {
     const withoutCtx = buildTranslationMessages(prefs({ contextWindow: false }), 'Attention weights are normalized.', turns);
     expect(withoutCtx[0]?.content).not.toContain('<recent_context>');
   });
+
+  it('uses Tencent HY-MT native prompt format when model is hy-mt', () => {
+    const zhMsg = buildTranslationMessages(prefs({ model: 'hy-mt3-1.8b', targetLanguage: 'zh' }), 'Hello world');
+    expect(zhMsg).toHaveLength(1);
+    expect(zhMsg[0]?.role).toBe('user');
+    expect(zhMsg[0]?.content).toContain('将以下文本翻译为中文');
+    expect(zhMsg[0]?.content).toContain('Hello world');
+
+    const enMsg = buildTranslationMessages(
+      prefs({ model: 'hy-mt3-1.8b', targetLanguage: 'en', glossary: { 译台: 'Desk' } }),
+      '今天天气很好',
+    );
+    expect(enMsg).toHaveLength(1);
+    expect(enMsg[0]?.content).toContain('Translate the following segment into English');
+    expect(enMsg[0]?.content).toContain('译台 翻译成 Desk');
+  });
 });
 
 describe('buildRevisionMessages', () => {

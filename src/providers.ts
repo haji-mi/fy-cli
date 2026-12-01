@@ -59,6 +59,15 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     description: '聚合全球主流模型，统一 OpenAI 兼容接口',
   },
   {
+    id: 'lmstudio',
+    name: 'LM Studio（本地 HY-MT / GGUF 模型）',
+    baseUrl: 'http://127.0.0.1:1234/v1',
+    envKey: 'LMSTUDIO_API_KEY',
+    requiresKey: false,
+    docsUrl: 'https://lmstudio.ai',
+    description: '自动桥接本地 LM Studio 与 HY-MT 翻译模型，免 Key 离线毫秒级响应',
+  },
+  {
     id: 'ollama',
     name: 'Ollama（本地模型）',
     baseUrl: 'http://127.0.0.1:11434/v1',
@@ -93,11 +102,22 @@ export interface ProviderResolveOptions {
   apiKey?: string;
 }
 
+const PROVIDER_ALIASES: Readonly<Record<string, string>> = {
+  lms: 'lmstudio',
+  'lm-studio': 'lmstudio',
+  hy: 'lmstudio',
+  hymt: 'lmstudio',
+  'hy-mt': 'lmstudio',
+  hunyuan: 'lmstudio',
+  local: 'lmstudio',
+};
+
 export function findProviderPreset(id: string | undefined): ProviderPreset | null {
   if (!id) return null;
   const normalized = id.trim().toLowerCase();
   if (!normalized) return null;
-  return PROVIDER_PRESETS.find((preset) => preset.id === normalized) ?? null;
+  const resolvedId = PROVIDER_ALIASES[normalized] ?? normalized;
+  return PROVIDER_PRESETS.find((preset) => preset.id === resolvedId) ?? null;
 }
 
 export function normalizeBaseUrl(raw: string): string {
@@ -241,6 +261,9 @@ export function formatEnvSetupHints(provider: ResolvedProvider): string[] {
   if (provider.id === 'custom') {
     lines.push(`PowerShell（永久生效）：setx FY_PROVIDER "custom"; setx FY_BASE_URL "${provider.baseUrl}"; setx FY_API_KEY "<你的密钥>"`);
     lines.push(`macOS / Linux（写入 ~/.zshrc）：export FY_PROVIDER="custom" FY_BASE_URL="${provider.baseUrl}" FY_API_KEY="<你的密钥>"`);
+  } else if (provider.id === 'lmstudio') {
+    lines.push(`PowerShell（永久生效）：setx FY_PROVIDER "lmstudio"（或随时直接运行 fy --hy）`);
+    lines.push(`macOS / Linux（写入 ~/.zshrc）：export FY_PROVIDER="lmstudio"`);
   } else if (provider.id === 'ollama') {
     lines.push(`PowerShell（永久生效）：setx FY_PROVIDER "ollama"; setx FY_BASE_URL "${provider.baseUrl}"`);
     lines.push(`macOS / Linux（写入 ~/.zshrc）：export FY_PROVIDER="ollama" FY_BASE_URL="${provider.baseUrl}"`);

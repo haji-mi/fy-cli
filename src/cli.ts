@@ -15,6 +15,11 @@ import { loadGlossary, mergeGlossary } from './glossary.js';
 import { mergeStyle, routeIntent } from './intent.js';
 import { findLanguage, formatDirectionDescription, languageLabel } from './languages.js';
 import {
+  ensureLmStudioBridge,
+  type LmStudioBridgeOptions,
+  type LmStudioBridgeResult,
+} from './localBridge.js';
+import {
   DEFAULT_PROBE_CONCURRENCY,
   DEFAULT_PROBE_TIMEOUT_MS,
   DEFAULT_STARTUP_PROBE_LIMIT,
@@ -55,11 +60,13 @@ export interface CliDeps {
   probeTimeoutMs?: number;
   readClipboardImpl?: () => Promise<string>;
   writeClipboardImpl?: (text: string) => Promise<void>;
+  ensureLmStudioImpl?: (options: LmStudioBridgeOptions) => Promise<LmStudioBridgeResult>;
 }
 
 interface CliOptions {
   print?: boolean;
   clip?: boolean;
+  hy?: boolean;
   to?: string;
   from?: string;
   model?: string;
@@ -154,7 +161,8 @@ function buildProgram(io: IO): Command {
     .option('-t, --to <language>', '目标语言（名称或代码，如 日语 / ja）')
     .option('-f, --from <language>', '源语言（默认自动识别，可用 auto）')
     .option('-m, --model <id>', '指定模型 ID')
-    .option('--provider <name>', '模型供应商：nvidia / deepseek / openai / siliconflow / openrouter / ollama / custom')
+    .option('--provider <name>', '模型供应商：nvidia / deepseek / openai / siliconflow / openrouter / lmstudio(hy) / ollama / custom')
+    .option('--hy', '一键桥接本地 LM Studio / HY-MT 翻译模型（自动探测端口、拉起服务并加载模型）')
     .option('--base-url <url>', '自定义 OpenAI 兼容 API 基地址（Base URL）')
     .option('--api-key <key>', '本次使用的 API Key（不落盘；建议优先通过环境变量配置）')
     .option('--timeout <ms>', '单次请求超时毫秒数（默认 120000）')
@@ -506,9 +514,11 @@ export async function main(deps: CliDeps): Promise<number> {
     const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
     const startupProbeLimit = parseProbeLimit(deps.env.FY_CLI_PROBE_LIMIT);
 
+    const explicitProvider = options.hy ? 'lmstudio' : options.provider;
+    const explicitBaseUrl = Boolean(options.baseUrl?.trim() || deps.env.FY_BASE_URL?.trim() || deps.env.FY_CLI_BASE_URL?.trim());
     let activeProvider = resolveProviderConfig(
       {
-        provider: options.provider,
+        provider: explicitProvider,
         baseUrl: options.baseUrl,
         apiKey: options.apiKey,
       },
@@ -516,12 +526,37 @@ export async function main(deps: CliDeps): Promise<number> {
     );
     if (activeProvider?.apiKey) registerSecret(activeProvider.apiKey);
 
+    const bridgeProviderIfNeeded = async (
+      provider: ResolvedProvider,
+      preferredModel: string | null,
+      silent: boolean,
+    ): Promise<{ provider: ResolvedProvider; modelId: string | null }> => {
+      if (provider.id !== 'lmstudio') return { provider, modelId: preferredModel };
+      const bridgeFn = deps.ensureLmStudioImpl ?? ensureLmStudioBridge;
+      const bridge = await bridgeFn({
+        io,
+        baseUrl: provider.baseUrl,
+        explicitBaseUrl,
+        preferredModel,
+        silent,
+        env: deps.env,
+        fetchImpl: deps.fetchImpl,
+      });
+      return {
+        provider: { ...provider, baseUrl: bridge.baseUrl },
+        modelId: preferredModel ?? bridge.modelId,
+      };
+    };
+
     if (printMode) {
       if (!activeProvider) {
         throw new FyError('config', '未配置 API Key 或模型供应商', {
-          hint: '默认推荐先到 https://build.nvidia.com 免费获取密钥并设置环境变量 NVIDIA_API_KEY；也可用 FY_BASE_URL + FY_API_KEY 配置自定义供应商，或直接运行 fy 进入交互引导。',
+          hint: '默认推荐先到 https://build.nvidia.com 免费获取密钥并设置环境变量 NVIDIA_API_KEY；也可用 --hy 桥接本地 HY-MT 模型，或直接运行 fy 进入交互引导。',
         });
       }
+      const bridged = await bridgeProviderIfNeeded(activeProvider, explicitModel, true);
+      activeProvider = bridged.provider;
+      if (!prefs.model && bridged.modelId) prefs.model = bridged.modelId;
       const { client } = createClientsForProvider(activeProvider, io, deps, timeoutMs, probeTimeoutMs);
       return await runPrintMode(io, deps, prefs, client, instruction, options);
     }
@@ -544,6 +579,14 @@ export async function main(deps: CliDeps): Promise<number> {
         });
       }
       if (activeProvider.apiKey) registerSecret(activeProvider.apiKey);
+    }
+
+    let resolvedExplicitModel = explicitModel;
+    const bridgedStartup = await bridgeProviderIfNeeded(activeProvider, resolvedExplicitModel, false);
+    activeProvider = bridgedStartup.provider;
+    if (!resolvedExplicitModel && bridgedStartup.modelId) {
+      resolvedExplicitModel = bridgedStartup.modelId;
+      prefs.model = bridgedStartup.modelId;
     }
 
     let currentProvider: ResolvedProvider = activeProvider;
@@ -600,7 +643,7 @@ export async function main(deps: CliDeps): Promise<number> {
       }
     };
 
-    const discovery = await runStartupProbe(explicitModel);
+    const discovery = await runStartupProbe(resolvedExplicitModel);
 
     if (discovery.reachable.length === 0) {
       if (discovery.authError) {
@@ -609,11 +652,11 @@ export async function main(deps: CliDeps): Promise<number> {
           hint: `API Key 无效或已过期。请检查 ${currentProvider.name} 的密钥配置（${currentProvider.envKey}）。`,
         });
       }
-      if (explicitModel) {
-        const failed = discovery.records[explicitModel];
+      if (resolvedExplicitModel) {
+        const failed = discovery.records[resolvedExplicitModel];
         throw new FyError(
           'model',
-          `指定模型 ${explicitModel} 当前不可连通${failed?.detail ? `：${failed.detail}` : ''}`,
+          `指定模型 ${resolvedExplicitModel} 当前不可连通${failed?.detail ? `：${failed.detail}` : ''}`,
           {
             hint: '去掉 -m / FY_MODEL 让 fy 自动选用可连通模型，或更换其他可连通模型。',
           },
@@ -624,19 +667,19 @@ export async function main(deps: CliDeps): Promise<number> {
       });
     }
 
-    if (explicitModel) {
-      const matched = discovery.reachable.find((entry) => entry.model.id === explicitModel);
+    if (resolvedExplicitModel) {
+      const matched = discovery.reachable.find((entry) => entry.model.id === resolvedExplicitModel);
       if (!matched) {
-        const failed = discovery.records[explicitModel];
+        const failed = discovery.records[resolvedExplicitModel];
         throw new FyError(
           'model',
-          `指定模型 ${explicitModel} 当前不可连通${failed?.detail ? `：${failed.detail}` : ''}`,
+          `指定模型 ${resolvedExplicitModel} 当前不可连通${failed?.detail ? `：${failed.detail}` : ''}`,
           {
             hint: '去掉 -m 让 fy 自动选用最快的可连通模型，或更换其他可连通模型。',
           },
         );
       }
-      prefs.model = explicitModel;
+      prefs.model = resolvedExplicitModel;
     } else {
       prefs.model = discovery.reachable[0]?.model.id ?? null;
     }
@@ -671,12 +714,19 @@ export async function main(deps: CliDeps): Promise<number> {
         const prevModels = catalog.current();
         const prevRecords = await probes.all();
 
-        currentProvider = nextProvider;
-        clients = createClientsForProvider(nextProvider, io, deps, timeoutMs, probeTimeoutMs);
+        let bridgedNext = nextProvider;
+        let bridgedModel: string | null = null;
         try {
-          const nextDiscovery = await runStartupProbe(null);
+          if (nextProvider.id === 'lmstudio') {
+            const bridged = await bridgeProviderIfNeeded(nextProvider, null, false);
+            bridgedNext = bridged.provider;
+            bridgedModel = bridged.modelId;
+          }
+          currentProvider = bridgedNext;
+          clients = createClientsForProvider(bridgedNext, io, deps, timeoutMs, probeTimeoutMs);
+          const nextDiscovery = await runStartupProbe(bridgedModel);
           if (nextDiscovery.reachable.length === 0) {
-            warn(io, `未从 ${nextProvider.name} 检测到可连通模型，已保持原供应商（${prevProvider.name}）。`);
+            warn(io, `未从 ${bridgedNext.name} 检测到可连通模型，已保持原供应商（${prevProvider.name}）。`);
             currentProvider = prevProvider;
             clients = prevClients;
             catalog.setModels(prevModels);
@@ -685,7 +735,7 @@ export async function main(deps: CliDeps): Promise<number> {
           }
           const fastest = nextDiscovery.reachable[0]?.model.id ?? null;
           session.prefs.model = fastest;
-          success(io, `已切换供应商为 ${nextProvider.name}，当前模型：${fastest ?? '未选择'}`);
+          success(io, `已切换供应商为 ${bridgedNext.name}，当前模型：${fastest ?? '未选择'}`);
           return true;
         } catch (error) {
           currentProvider = prevProvider;

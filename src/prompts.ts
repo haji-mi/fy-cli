@@ -1,6 +1,7 @@
 import type { ChatMessage } from './nvidia.js';
 import type { Preferences, Style } from './config.js';
-import { languagePromptName, matchesScript, scriptOf, type Script } from './languages.js';
+import { findLanguage, languagePromptName, matchesScript, scriptOf, type Script } from './languages.js';
+import { isHyMtModel } from './localBridge.js';
 
 export const SOURCE_OPEN = '<source_text>';
 export const SOURCE_CLOSE = '</source_text>';
@@ -65,11 +66,57 @@ export function buildSystemPrompt(prefs: Preferences): string {
   return rules.join('\n');
 }
 
+function buildHyMtTranslationMessages(
+  prefs: Preferences,
+  sourceText: string,
+  recentTurns?: readonly ContextTurn[],
+): ChatMessage[] {
+  const targetLang = findLanguage(prefs.targetLanguage);
+  const isZhTarget = prefs.targetLanguage === 'zh' || prefs.targetLanguage === 'zh-TW';
+  const targetZhName = prefs.targetLanguage === 'zh-TW' ? '繁体中文' : '中文';
+  const targetEnName = targetLang?.english ?? prefs.targetLanguage;
+
+  const prefixSections: string[] = [];
+  const glossaryEntries = Object.entries(prefs.glossary ?? {});
+  if (glossaryEntries.length > 0) {
+    const terms = glossaryEntries.slice(0, 100).map(([src, dst]) => `${src} 翻译成 ${dst}`);
+    prefixSections.push(`参考下面的翻译：\n${terms.join('\n')}`);
+  }
+  const usableTurns =
+    prefs.contextWindow !== false && recentTurns && recentTurns.length > 0
+      ? recentTurns.slice(-MAX_CONTEXT_TURNS)
+      : [];
+  if (usableTurns.length > 0) {
+    const ctxLines = usableTurns.map(
+      (turn) => `${trimContextSnippet(turn.source)} => ${trimContextSnippet(turn.translation)}`,
+    );
+    prefixSections.push(`参考上文译法（不要重复输出上文）：\n${ctxLines.join('\n')}`);
+  }
+
+  const extraRules: string[] = [];
+  const style = styleInstructions(prefs.style);
+  if (style.length > 0) extraRules.push(...style);
+  if (prefs.preserve.length > 0) extraRules.push(...prefs.preserve);
+  if (sourceText.includes('FYPROTECT')) {
+    extraRules.push('原文中的 FYPROTECT...Y 保护标记必须逐字原样保留，不得翻译或删改。');
+  }
+
+  const baseInstruction = isZhTarget
+    ? `将以下文本翻译为${targetZhName}，注意只需要输出翻译后的结果，不要额外解释${extraRules.length > 0 ? `（要求：${extraRules.join('；')}）` : ''}：`
+    : `Translate the following segment into ${targetEnName}, without additional explanation.${extraRules.length > 0 ? ` Requirements: ${extraRules.join('; ')}` : ''}`;
+
+  const promptParts = [...prefixSections, `${baseInstruction}\n\n${sourceText}`];
+  return [{ role: 'user', content: promptParts.join('\n\n') }];
+}
+
 export function buildTranslationMessages(
   prefs: Preferences,
   sourceText: string,
   recentTurns?: readonly ContextTurn[],
 ): ChatMessage[] {
+  if (isHyMtModel(prefs.model)) {
+    return buildHyMtTranslationMessages(prefs, sourceText, recentTurns);
+  }
   const usableTurns =
     prefs.contextWindow !== false && recentTurns && recentTurns.length > 0
       ? recentTurns.slice(-MAX_CONTEXT_TURNS)
@@ -187,10 +234,10 @@ export function probeSample(targetLanguage: string): ProbeSample {
   return { source: 'The weather is nice today, and I would like a cup of tea.', expectedScript: script, strict: true };
 }
 
-export function buildProbeMessages(targetLanguage: string): ChatMessage[] {
+export function buildProbeMessages(targetLanguage: string, modelId?: string): ChatMessage[] {
   const sample = probeSample(targetLanguage);
   const prefs: Preferences = {
-    model: null,
+    model: modelId ?? null,
     targetLanguage,
     sourceLanguage: 'auto',
     style: { register: 'neutral', literalness: 'balanced', extra: [] },

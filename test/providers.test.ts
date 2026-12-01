@@ -49,6 +49,15 @@ describe('resolveProviderConfig', () => {
       apiKey: '',
       requiresKey: false,
     });
+
+    const hy = resolveProviderConfig({ provider: 'hy' }, {});
+    expect(hy).toMatchObject({
+      id: 'lmstudio',
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      apiKey: '',
+      requiresKey: false,
+    });
+    expect(findProviderPreset('lms')?.id).toBe('lmstudio');
   });
 
   it('rejects unknown provider names and invalid base URLs', () => {
