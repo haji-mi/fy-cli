@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FyError } from '../src/errors.js';
-import { NvidiaClient } from '../src/nvidia.js';
-import { chatResponse, expectFyError, jsonResponse, modelsResponse, recordingSleep } from './helpers.js';
+import { NvidiaClient, OpenAICompatClient } from '../src/nvidia.js';
+import { chatResponse, expectFyError, jsonResponse, modelsResponse, recordingSleep, sseChatResponse } from './helpers.js';
 
 const KEY = 'nvapi-unit-test-key-123456';
 
@@ -214,5 +214,49 @@ describe('NvidiaClient.listModels', () => {
 
   it('requires an API key', () => {
     expect(() => new NvidiaClient({ apiKey: '  ' })).toThrowError(FyError);
+  });
+});
+
+describe('OpenAICompatClient.chatStream', () => {
+  it('streams SSE deltas incrementally and returns assembled result', async () => {
+    expect(NvidiaClient).toBe(OpenAICompatClient);
+    let sentStreamFlag: unknown;
+    const { client: c } = client(async (_url, init) => {
+      sentStreamFlag = JSON.parse(String(init.body)).stream;
+      return sseChatResponse(['你好', '，', '世界'], 'stop', 'deepseek-chat');
+    });
+    const received: string[] = [];
+    const result = await c.chatStream(
+      { model: 'deepseek-chat', messages: [{ role: 'user', content: 'Hello world' }] },
+      (delta) => received.push(delta),
+    );
+    expect(sentStreamFlag).toBe(true);
+    expect(received).toEqual(['你好', '，', '世界']);
+    expect(result).toEqual({ text: '你好，世界', finishReason: 'stop', model: 'deepseek-chat', streamed: true });
+  });
+
+  it('falls back cleanly when the server responds with non-streaming JSON', async () => {
+    const { client: c } = client(async () => chatResponse('你好，回退'));
+    const received: string[] = [];
+    const result = await c.chatStream(
+      { model: 'm', messages: [{ role: 'user', content: 'Hello' }] },
+      (delta) => received.push(delta),
+    );
+    expect(received).toEqual([]);
+    expect(result).toEqual({ text: '你好，回退', finishReason: 'stop', model: 'test/model', streamed: false });
+  });
+
+  it('retries 429 before any token is streamed', async () => {
+    let calls = 0;
+    const { client: c } = client(async () => {
+      calls += 1;
+      if (calls === 1) return jsonResponse({}, 429, { 'retry-after': '0' });
+      return sseChatResponse(['重', '试成功']);
+    });
+    const received: string[] = [];
+    const result = await c.chatStream({ model: 'm', messages: [] }, (d) => received.push(d));
+    expect(calls).toBe(2);
+    expect(received).toEqual(['重', '试成功']);
+    expect(result.text).toBe('重试成功');
   });
 });

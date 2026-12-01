@@ -8,7 +8,7 @@ import type { TurnContext } from '../src/turn.js';
 import type { FileReference } from '../src/fileRef.js';
 import type { CommandContext } from '../src/commands.js';
 import { createIO } from '../src/ui.js';
-import { chatResponse, fakeStdin, jsonResponse, memoryStream, recordingSleep } from './helpers.js';
+import { chatResponse, fakeStdin, jsonResponse, memoryStream, recordingSleep, sseChatResponse } from './helpers.js';
 
 const KEY = 'nvapi-unit-test-key-123456';
 
@@ -358,5 +358,48 @@ describe('REPL error handling', () => {
     expect(h.stderr.text()).not.toContain(KEY);
     h.input.write('/exit\n');
     expect(await h.done).toBe(0);
+  });
+
+  it('streams SSE tokens live in TTY interactive sessions', async () => {
+    const stdout = memoryStream();
+    const stderr = memoryStream();
+    const io = createIO(stdout, stderr, true);
+    const input = fakeStdin(true);
+    const prefs: Preferences = {
+      ...DEFAULT_PREFERENCES,
+      model: 'test/model',
+      targetLanguage: 'zh',
+      autoPair: ['zh', 'en'],
+      onboarded: true,
+    };
+    const client = new NvidiaClient({
+      apiKey: KEY,
+      fetchImpl: async () => sseChatResponse(['你', '好', '，世界']),
+      sleep: recordingSleep().sleep,
+      retry: { maxRetries: 0 },
+    });
+    const session = new Session(prefs);
+    const done = runRepl({
+      io,
+      session,
+      service: new TranslationService(client),
+      commands: {
+        io,
+        session,
+        catalog: { peek: async () => null } as unknown as CommandContext['catalog'],
+        probes: { get: async () => null } as unknown as CommandContext['probes'],
+        selectModel: async () => null,
+        retestModel: async () => null,
+        apiKeyPresent: true,
+      },
+      savePrefs: async () => {},
+      input,
+      pasteWindowMs: 5,
+    });
+    input.write('Hello world\n');
+    await vi.waitFor(() => expect(stdout.text()).toContain('你好，世界\n'));
+    input.write('/exit\n');
+    expect(await done).toBe(0);
+    expect(session.last?.translation).toBe('你好，世界');
   });
 });

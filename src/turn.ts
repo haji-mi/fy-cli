@@ -9,7 +9,7 @@ import {
 } from './languages.js';
 import { Session, type Turn } from './session.js';
 import type { TranslationOutcome, TranslationService } from './translate.js';
-import { dim, emitTranslation, info, success, translationSection, warn, type IO } from './ui.js';
+import { dim, emitTranslation, info, startSpinner, success, translationSection, warn, type IO } from './ui.js';
 
 export interface TurnContext {
   io: IO;
@@ -97,8 +97,61 @@ async function translateAndRecord(
   signal?: AbortSignal,
   options: { showSource?: boolean } = {},
 ): Promise<void> {
-  const outcome = await ctx.service.translate(source, prefs, signal);
-  recordTurn(ctx, source, outcome, prefs.sourceLanguage, prefs.targetLanguage, options);
+  const directionLabel = formatDirectionBadge(prefs.sourceLanguage, prefs.targetLanguage, null);
+  const canStream = ctx.io.isTTY && typeof ctx.service.supportsStreaming === 'function' && ctx.service.supportsStreaming();
+  const spinner = startSpinner(ctx.io, '正在翻译…');
+  let headerPrinted = false;
+  let streamedOutput = false;
+  let wroteRetryNewline = false;
+
+  try {
+    const outcome = await ctx.service.translate(
+      source,
+      prefs,
+      signal,
+      canStream
+        ? {
+            onToken: (delta) => {
+              if (!headerPrinted) {
+                spinner.stop();
+                translationSection(ctx.io, {
+                  directionLabel,
+                  sourcePreview: options.showSource ? source : undefined,
+                });
+                headerPrinted = true;
+              }
+              streamedOutput = true;
+              ctx.io.stdout.write(delta);
+            },
+            onRetryNotice: (reason) => {
+              if (streamedOutput && !wroteRetryNewline) {
+                ctx.io.stdout.write('\n');
+                wroteRetryNewline = true;
+              }
+              spinner.stop();
+              dim(ctx.io, `↺ 检测到未完整转换（${reason}），正在自动纠偏重译…`);
+            },
+          }
+        : undefined,
+    );
+    spinner.stop();
+
+    if (streamedOutput) {
+      if (outcome.corrected) {
+        translationSection(ctx.io, { directionLabel: `${directionLabel} · 已纠偏` });
+        emitTranslation(ctx.io, outcome.text);
+      } else {
+        ctx.io.stdout.write('\n');
+      }
+      ctx.session.record({ source, translation: outcome.text, targetLanguage: prefs.targetLanguage, at: Date.now() });
+      for (const warning of outcome.warnings) warn(ctx.io, warning);
+      return;
+    }
+
+    recordTurn(ctx, source, outcome, prefs.sourceLanguage, prefs.targetLanguage, options);
+  } finally {
+    spinner.stop();
+  }
 }
 
 async function retranslateLast(ctx: TurnContext, signal?: AbortSignal): Promise<void> {
@@ -225,13 +278,48 @@ export async function executeSlashIntent(
       const effective = resolveEffectivePrefs(last.source, prefs, {
         targetLanguage: last.targetLanguage,
       });
-      const outcome = await ctx.service.revise(
-        { source: last.source, translation: last.translation },
-        intent.instruction,
-        effective,
-        signal,
-      );
-      recordTurn(ctx, last.source, outcome, effective.sourceLanguage, effective.targetLanguage, { showSource: true });
+      const directionLabel = formatDirectionBadge(effective.sourceLanguage, effective.targetLanguage, null);
+      const canStream =
+        ctx.io.isTTY && typeof ctx.service.supportsStreaming === 'function' && ctx.service.supportsStreaming();
+      const spinner = startSpinner(ctx.io, '正在润色译文…');
+      let headerPrinted = false;
+      let streamedOutput = false;
+      try {
+        const outcome = await ctx.service.revise(
+          { source: last.source, translation: last.translation },
+          intent.instruction,
+          effective,
+          signal,
+          canStream
+            ? {
+                onToken: (delta) => {
+                  if (!headerPrinted) {
+                    spinner.stop();
+                    translationSection(ctx.io, { directionLabel, sourcePreview: last.source });
+                    headerPrinted = true;
+                  }
+                  streamedOutput = true;
+                  ctx.io.stdout.write(delta);
+                },
+              }
+            : undefined,
+        );
+        spinner.stop();
+        if (streamedOutput) {
+          ctx.io.stdout.write('\n');
+          ctx.session.record({
+            source: last.source,
+            translation: outcome.text,
+            targetLanguage: effective.targetLanguage,
+            at: Date.now(),
+          });
+          for (const warning of outcome.warnings) warn(ctx.io, warning);
+          return;
+        }
+        recordTurn(ctx, last.source, outcome, effective.sourceLanguage, effective.targetLanguage, { showSource: true });
+      } finally {
+        spinner.stop();
+      }
       return;
     }
   }

@@ -515,6 +515,10 @@ export async function main(deps: CliDeps): Promise<number> {
     const dynamicClient: ModelClient = {
       listModels: (signal) => clients.client.listModels(signal),
       chat: (request, signal) => clients.client.chat(request, signal),
+      chatStream: (request, onDelta, signal) =>
+        clients.client.chatStream
+          ? clients.client.chatStream(request, onDelta, signal)
+          : clients.client.chat(request, signal).then((res) => ({ ...res, streamed: false })),
     };
     const dynamicProbeClient: ModelClient = {
       listModels: (signal) => clients.probeClient.listModels(signal),

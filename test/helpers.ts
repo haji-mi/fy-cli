@@ -56,6 +56,28 @@ export function chatResponse(text: string, finishReason = 'stop', model = 'test/
   return jsonResponse({ model, choices: [{ message: { role: 'assistant', content: text }, finish_reason: finishReason }] });
 }
 
+export function sseChatResponse(deltas: string[], finishReason = 'stop', model = 'test/model'): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (let i = 0; i < deltas.length; i += 1) {
+        const isLast = i === deltas.length - 1;
+        const payload = {
+          model,
+          choices: [{ delta: { content: deltas[i] }, finish_reason: isLast ? finishReason : null }],
+        };
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+      }
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+  });
+}
+
 export function modelsResponse(ids: string[]): Response {
   return jsonResponse({ object: 'list', data: ids.map((id) => ({ id, object: 'model', owned_by: id.split('/')[0] ?? 'nvidia' })) });
 }

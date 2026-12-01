@@ -87,6 +87,13 @@ export interface TranslationOutcome {
   text: string;
   warnings: string[];
   finishReason: string | null;
+  streamed?: boolean;
+  corrected?: boolean;
+}
+
+export interface StreamOptions {
+  onToken?: (delta: string) => void;
+  onRetryNotice?: (reason: string) => void;
 }
 
 function toOutcome(result: ChatResult, source: string): TranslationOutcome {
@@ -188,24 +195,43 @@ export class TranslationService {
     this.client = client;
   }
 
-  async translate(text: string, prefs: Preferences, signal?: AbortSignal): Promise<TranslationOutcome> {
+  supportsStreaming(): boolean {
+    return typeof this.client.chatStream === 'function';
+  }
+
+  async translate(
+    text: string,
+    prefs: Preferences,
+    signal?: AbortSignal,
+    streamOptions?: StreamOptions,
+  ): Promise<TranslationOutcome> {
     const maxTokens = maxTokensFor(text);
     const tone = projectTone(prefs);
-    const result = await this.client.chat(
-      {
-        model: prefs.model as string,
-        messages: buildTranslationMessages(prefs, text),
-        temperature: 0.2,
-        top_p: 0.7,
-        max_tokens: maxTokens,
-        targetLanguage: prefs.targetLanguage,
-        tone,
-      },
-      signal,
-    );
+    const request = {
+      model: prefs.model as string,
+      messages: buildTranslationMessages(prefs, text),
+      temperature: 0.2,
+      top_p: 0.7,
+      max_tokens: maxTokens,
+      targetLanguage: prefs.targetLanguage,
+      tone,
+    };
+
+    let streamed = false;
+    let result: ChatResult;
+    if (streamOptions?.onToken && this.client.chatStream) {
+      const streamResult = await this.client.chatStream(request, streamOptions.onToken, signal);
+      streamed = streamResult.streamed;
+      result = streamResult;
+    } else {
+      result = await this.client.chat(request, signal);
+    }
+
     const outcome = toOutcome(result, text);
     const issue = detectUntranslatedReason(text, outcome.text, prefs.targetLanguage);
-    if (!issue) return outcome;
+    if (!issue) return { ...outcome, streamed };
+
+    streamOptions?.onRetryNotice?.(issue);
 
     // One automatic corrective retry when the model echoed the source or answered in the wrong script.
     const retryResult = await this.client.chat(
@@ -222,10 +248,12 @@ export class TranslationService {
     );
     const retried = toOutcome(retryResult, text);
     const stillBad = detectUntranslatedReason(text, retried.text, prefs.targetLanguage);
-    if (!stillBad) return retried;
+    if (!stillBad) return { ...retried, streamed, corrected: true };
 
     return {
       ...retried,
+      streamed,
+      corrected: true,
       warnings: [
         ...retried.warnings,
         `译文可能未成功转换为目标语言（${stillBad}），可用 /重译 或 /model 切换模型。`,
@@ -259,19 +287,26 @@ export class TranslationService {
     instruction: string,
     prefs: Preferences,
     signal?: AbortSignal,
+    streamOptions?: StreamOptions,
   ): Promise<TranslationOutcome> {
-    const result = await this.client.chat(
-      {
-        model: prefs.model as string,
-        messages: buildRevisionMessages(prefs, previous, instruction),
-        temperature: 0.3,
-        top_p: 0.8,
-        max_tokens: maxTokensFor(previous.source + instruction),
-        targetLanguage: prefs.targetLanguage,
-        tone: projectTone(prefs),
-      },
-      signal,
-    );
-    return toOutcome(result, previous.source);
+    const request = {
+      model: prefs.model as string,
+      messages: buildRevisionMessages(prefs, previous, instruction),
+      temperature: 0.3,
+      top_p: 0.8,
+      max_tokens: maxTokensFor(previous.source + instruction),
+      targetLanguage: prefs.targetLanguage,
+      tone: projectTone(prefs),
+    };
+    let streamed = false;
+    let result: ChatResult;
+    if (streamOptions?.onToken && this.client.chatStream) {
+      const streamResult = await this.client.chatStream(request, streamOptions.onToken, signal);
+      streamed = streamResult.streamed;
+      result = streamResult;
+    } else {
+      result = await this.client.chat(request, signal);
+    }
+    return { ...toOutcome(result, previous.source), streamed };
   }
 }

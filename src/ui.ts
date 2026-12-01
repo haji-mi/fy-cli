@@ -95,3 +95,37 @@ export function translationSection(
 export function emitTranslation(io: IO, text: string): void {
   io.stdout.write(`${text}\n`);
 }
+
+const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
+
+export interface SpinnerHandle {
+  stop: () => void;
+}
+
+export function startSpinner(io: IO, label: string): SpinnerHandle {
+  if (!io.isTTY) return { stop: () => {} };
+  const startedAt = Date.now();
+  let frame = 0;
+  let active = true;
+
+  const render = (): void => {
+    if (!active) return;
+    const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+    const glyph = SPINNER_FRAMES[frame % SPINNER_FRAMES.length] as string;
+    frame += 1;
+    io.stderr.write(`\r\x1b[K${paint(io, 'dim', `${glyph} ${label}（${elapsed}s · Ctrl+C 取消）`)}`);
+  };
+
+  render();
+  const timer = setInterval(render, 120);
+  timer.unref?.();
+
+  return {
+    stop: () => {
+      if (!active) return;
+      active = false;
+      clearInterval(timer);
+      io.stderr.write('\r\x1b[K');
+    },
+  };
+}
