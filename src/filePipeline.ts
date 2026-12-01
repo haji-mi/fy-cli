@@ -22,6 +22,7 @@ export interface FileTranslateOptions {
   chunkChars?: number;
   resume?: boolean;
   review?: boolean;
+  bilingual?: boolean;
   reportPath?: string;
   overwrite?: boolean;
   interactive?: boolean;
@@ -50,10 +51,57 @@ function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-export function defaultOutputPath(inputPath: string, targetLanguage: string): string {
+export function defaultOutputPath(inputPath: string, targetLanguage: string, bilingual = false): string {
   const ext = path.extname(inputPath);
   const base = ext ? inputPath.slice(0, -ext.length) : inputPath;
-  return `${base}.${targetLanguage}${ext}`;
+  return bilingual ? `${base}.bilingual.${targetLanguage}${ext}` : `${base}.${targetLanguage}${ext}`;
+}
+
+function quoteMarkdownBlock(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((line) => (line.trim().length > 0 ? `> ${line}` : '>'))
+    .join('\n');
+}
+
+export function formatBilingualDocument(
+  source: string,
+  translated: string,
+  chunkPairs?: readonly { source: string; translation: string }[],
+): string {
+  const splitParagraphs = (text: string): string[] =>
+    text
+      .split(/\r?\n[ \t]*\r?\n+/)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+
+  const srcParas = splitParagraphs(source);
+  const tgtParas = splitParagraphs(translated);
+
+  if (srcParas.length > 0 && srcParas.length === tgtParas.length) {
+    return srcParas
+      .map((srcPara, i) => {
+        const tgtPara = tgtParas[i] as string;
+        if (srcPara === tgtPara) return srcPara;
+        return `${quoteMarkdownBlock(srcPara)}\n\n${tgtPara}`;
+      })
+      .join('\n\n');
+  }
+
+  if (chunkPairs && chunkPairs.length > 0) {
+    return chunkPairs
+      .map(({ source: srcChunk, translation: tgtChunk }) => {
+        const s = srcChunk.trim();
+        const t = tgtChunk.trim();
+        if (!s && !t) return '';
+        if (s === t) return s;
+        return `${quoteMarkdownBlock(s)}\n\n${t}`;
+      })
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  return `${quoteMarkdownBlock(source.trim())}\n\n${translated.trim()}`;
 }
 
 function checkpointPath(outputPath: string): string {
@@ -123,7 +171,9 @@ export async function translateFile(options: FileTranslateOptions): Promise<File
   const startedAt = Date.now();
   const concurrency = Math.max(1, Math.min(8, Math.floor(options.concurrency ?? 3)));
   const chunkChars = Math.max(200, Math.floor(options.chunkChars ?? DEFAULT_CHUNK_CHARS));
-  const outputPath = path.resolve(options.outputPath ?? defaultOutputPath(options.inputPath, options.prefs.targetLanguage));
+  const outputPath = path.resolve(
+    options.outputPath ?? defaultOutputPath(options.inputPath, options.prefs.targetLanguage, Boolean(options.bilingual)),
+  );
   const inputPath = path.resolve(options.inputPath);
 
   let source: string;
@@ -324,7 +374,18 @@ export async function translateFile(options: FileTranslateOptions): Promise<File
       reviewed,
     });
 
-    await writeTextAtomic(outputPath, output);
+    const finalText = options.bilingual
+      ? formatBilingualDocument(
+          source,
+          output,
+          chunks.map((chunk, i) => ({
+            source: protectedContent.restore(chunk),
+            translation: translations[i] as string,
+          })),
+        )
+      : output;
+
+    await writeTextAtomic(outputPath, finalText);
     let reportPath: string | undefined;
     if (options.reportPath) {
       reportPath = path.resolve(options.reportPath);

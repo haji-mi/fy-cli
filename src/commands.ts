@@ -1,3 +1,4 @@
+import { writeClipboard } from './clipboard.js';
 import { describeStyle, resolveStylePreset, STYLE_PRESETS, type Preferences } from './config.js';
 import { parseSlashIntent } from './intent.js';
 import {
@@ -32,6 +33,7 @@ export interface CommandContext {
   switchProvider?: () => Promise<boolean>;
   savePrefs?: (prefs: Preferences) => Promise<void>;
   turnCtx?: TurnContext;
+  writeClipboard?: (text: string) => Promise<void>;
 }
 
 export interface CommandResult {
@@ -63,6 +65,8 @@ const HELP_LINES = [
   '  /preset           列出文体预设',
   '  /preset <名称>    应用文体预设',
   '  /preset save <名称> 将当前文体保存为本次会话预设',
+  '  /copy (或 /cp)    复制最新一条译文到系统剪贴板',
+  '  /context [on|off] 查看或开关跨段滑动上下文（默认开启，保持术语一致）',
   '  /status           查看供应商、模型、方向、文体与可连通模型状态',
   '  /clear            清空当前会话上下文',
   '  /uninstall        清理本地残留缓存并查看完整卸载方式',
@@ -180,7 +184,8 @@ async function showStatus(ctx: CommandContext): Promise<void> {
   );
   info(io, `文体：${describeStyle(prefs.style)}`);
   info(io, `保留规则：${prefs.preserve.length === 0 ? '无' : prefs.preserve.join('；')}`);
-  info(io, `会话上下文：${session.turns.length} 轮（/clear 可清空）`);
+  const ctxEnabled = prefs.contextWindow !== false;
+  info(io, `会话上下文：${session.turns.length} 轮（跨段参考：${ctxEnabled ? '开启' : '关闭'}，/context 可切换，/clear 可清空）`);
   const provider = ctx.getProvider?.();
   if (provider) {
     const keyStatus = provider.hasKey ? '已配置 API Key' : provider.requiresKey ? '未配置 API Key' : '免密钥';
@@ -233,6 +238,41 @@ export async function handleSlashCommand(
       ctx.session.clear();
       success(ctx.io, '已清空当前会话上下文（当前翻译方向与保留规则保持不变）');
       return { exit: false };
+
+    case '/copy':
+    case '/cp': {
+      const last = ctx.session.last;
+      if (!last) {
+        warn(ctx.io, '当前会话还没有可复制的译文。');
+        return { exit: false };
+      }
+      const writer = ctx.writeClipboard ?? writeClipboard;
+      await writer(last.translation);
+      success(ctx.io, `已复制最新译文到剪贴板（${last.translation.length} 字）`);
+      return { exit: false };
+    }
+
+    case '/context':
+    case '/ctx': {
+      const current = ctx.session.prefs.contextWindow !== false;
+      if (!arg) {
+        info(ctx.io, `跨段滑动上下文：${current ? '开启（携带最近 2 轮参考以保持术语一致）' : '关闭'}`);
+        dim(ctx.io, '用法：/context on 或 /context off');
+        return { exit: false };
+      }
+      if (/^(?:on|true|1|开|开启)$/.test(arg)) {
+        ctx.session.prefs.contextWindow = true;
+        success(ctx.io, '已开启跨段滑动上下文（翻译新段落时参考最近 2 轮术语与语气）');
+        return { exit: false };
+      }
+      if (/^(?:off|false|0|关|关闭)$/.test(arg)) {
+        ctx.session.prefs.contextWindow = false;
+        success(ctx.io, '已关闭跨段滑动上下文（每次翻译独立处理，不附带历史参考）');
+        return { exit: false };
+      }
+      warn(ctx.io, `无法识别参数：${arg}。用法：/context on 或 /context off`);
+      return { exit: false };
+    }
 
     case '/preset': {
       const action = (rest[0] ?? '').toLowerCase();

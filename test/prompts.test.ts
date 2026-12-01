@@ -59,6 +59,19 @@ describe('buildTranslationMessages', () => {
     const messages = buildTranslationMessages(prefs(), source);
     expect(messages[1]?.content).toContain(source);
   });
+
+  it('injects recent turns into system prompt as read-only context when enabled', () => {
+    const turns = [
+      { source: 'Transformer uses self-attention.', translation: 'Transformer 使用自注意力机制。' },
+    ];
+    const withCtx = buildTranslationMessages(prefs({ contextWindow: true }), 'Attention weights are normalized.', turns);
+    expect(withCtx[0]?.content).toContain('<recent_context>');
+    expect(withCtx[0]?.content).toContain('自注意力机制');
+    expect(withCtx[1]?.content).toBe(`${SOURCE_OPEN}\nAttention weights are normalized.\n${SOURCE_CLOSE}`);
+
+    const withoutCtx = buildTranslationMessages(prefs({ contextWindow: false }), 'Attention weights are normalized.', turns);
+    expect(withoutCtx[0]?.content).not.toContain('<recent_context>');
+  });
 });
 
 describe('buildRevisionMessages', () => {

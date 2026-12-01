@@ -224,4 +224,27 @@ describe('/to, /lang and /swap', () => {
     await handleSlashCommand('/uninstall', ctx);
     expect(stderr.text()).toContain('npm uninstall -g @haji-mi/fy-ai-cli');
   });
+
+  it('copies the latest translation via /copy and toggles sliding context via /context', async () => {
+    const copied: string[] = [];
+    const { ctx, session, stderr } = makeContext({
+      writeClipboard: async (text) => {
+        copied.push(text);
+      },
+    });
+
+    await handleSlashCommand('/copy', ctx);
+    expect(copied).toEqual([]);
+    expect(stderr.text()).toContain('还没有可复制的译文');
+
+    session.record({ source: 'Hello', translation: '你好世界', targetLanguage: 'zh', at: Date.now() });
+    await handleSlashCommand('/cp', ctx);
+    expect(copied).toEqual(['你好世界']);
+    expect(stderr.text()).toContain('已复制最新译文到剪贴板');
+
+    await handleSlashCommand('/context off', ctx);
+    expect(session.prefs.contextWindow).toBe(false);
+    await handleSlashCommand('/context on', ctx);
+    expect(session.prefs.contextWindow).toBe(true);
+  });
 });

@@ -39,6 +39,8 @@ interface RunOptions {
   chooseTargetLanguage?: () => Promise<string>;
   probeConcurrency?: number;
   probeTimeoutMs?: number;
+  readClipboardImpl?: () => Promise<string>;
+  writeClipboardImpl?: (text: string) => Promise<void>;
 }
 
 async function run(args: string[], options: RunOptions = {}) {
@@ -62,6 +64,8 @@ async function run(args: string[], options: RunOptions = {}) {
     chooseTargetLanguage: options.chooseTargetLanguage,
     probeConcurrency: options.probeConcurrency,
     probeTimeoutMs: options.probeTimeoutMs,
+    readClipboardImpl: options.readClipboardImpl,
+    writeClipboardImpl: options.writeClipboardImpl,
   });
   if (options.stdinLines) {
     for (const line of options.stdinLines) {
@@ -284,6 +288,21 @@ describe('print mode', () => {
       },
     });
     expect(model).toBe('other/model');
+  });
+
+  it('translates clipboard content via --clip and writes translation back', async () => {
+    const written: string[] = [];
+    const result = await run(['--clip', '-m', 'test/model'], {
+      fetchImpl: okFetch('你好，剪贴板'),
+      readClipboardImpl: async () => 'Hello clipboard',
+      writeClipboardImpl: async (text) => {
+        written.push(text);
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.out).toBe('你好，剪贴板\n');
+    expect(written).toEqual(['你好，剪贴板']);
+    expect(result.err).toContain('写回系统剪贴板');
   });
 });
 

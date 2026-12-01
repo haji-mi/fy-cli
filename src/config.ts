@@ -23,6 +23,7 @@ export interface Preferences {
   glossary?: Record<string, string>;
   presets?: Record<string, Style>;
   review?: boolean;
+  contextWindow?: boolean;
 }
 
 export const DEFAULT_STYLE: Style = { register: 'neutral', literalness: 'balanced', extra: [] };
@@ -46,6 +47,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   glossary: {},
   presets: {},
   review: false,
+  contextWindow: true,
 };
 
 const MAX_EXTRA_RULES = 8;
@@ -126,6 +128,7 @@ export function normalizePreferences(raw: unknown): Preferences {
     glossary: normalizeStringMap(source.glossary, 500),
     presets: normalizePresets(source.presets),
     review: source.review === true,
+    contextWindow: source.contextWindow !== false,
   };
 }
 
@@ -152,6 +155,7 @@ export function createFreshPreferences(): Preferences {
     glossary: {},
     presets: {},
     review: false,
+    contextWindow: true,
   };
 }
 

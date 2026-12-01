@@ -104,6 +104,11 @@ async function translateAndRecord(
   let streamedOutput = false;
   let wroteRetryNewline = false;
 
+  const recentTurns =
+    prefs.contextWindow !== false && ctx.session.turns.length > 0 && !options.showSource
+      ? ctx.session.turns.slice(-2).map((turn) => ({ source: turn.source, translation: turn.translation }))
+      : undefined;
+
   try {
     const outcome = await ctx.service.translate(
       source,
@@ -111,6 +116,7 @@ async function translateAndRecord(
       signal,
       canStream
         ? {
+            recentTurns,
             onToken: (delta) => {
               if (!headerPrinted) {
                 spinner.stop();
@@ -132,7 +138,7 @@ async function translateAndRecord(
               dim(ctx.io, `↺ 检测到未完整转换（${reason}），正在自动纠偏重译…`);
             },
           }
-        : undefined,
+        : { recentTurns },
     );
     spinner.stop();
 

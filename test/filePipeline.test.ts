@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_PREFERENCES } from '../src/config.js';
-import { defaultOutputPath, translateFile } from '../src/filePipeline.js';
+import { defaultOutputPath, formatBilingualDocument, translateFile } from '../src/filePipeline.js';
 import { chunkText } from '../src/chunk.js';
 import { protectContent } from '../src/protect.js';
 import type { TranslationService } from '../src/translate.js';
@@ -322,6 +322,37 @@ describe('translateFile', () => {
       expect(output).toContain('审校:');
       expect(output).toContain('`bar()`');
       expect(stderr.text()).toContain('审校丢失受保护内容');
+    } finally {
+      await tmp.cleanup();
+    }
+  });
+
+  it('exports alternating source/translation Markdown when bilingual mode is enabled', async () => {
+    const tmp = await makeTmpDir();
+    try {
+      const source = 'First paragraph.\n\n```ts\nconst x = 1;\n```\n\nSecond paragraph.';
+      const inputPath = await makeInput(tmp.dir, source, 'paper.md');
+      const translate = vi.fn(async (text: string) => ({
+        text: text.replace('First paragraph.', '第一段。').replace('Second paragraph.', '第二段。'),
+        warnings: [],
+        finishReason: 'stop',
+      }));
+      const service = { translate, review: vi.fn() } as unknown as TranslationService;
+      const { io } = makeIo();
+      const result = await translateFile({
+        inputPath,
+        prefs: { ...DEFAULT_PREFERENCES, model: 'test/model' },
+        service,
+        io,
+        bilingual: true,
+      });
+      expect(result.outputPath).toBe(defaultOutputPath(inputPath, 'zh', true));
+      const output = await readFile(result.outputPath, 'utf8');
+      expect(output).toContain('> First paragraph.\n\n第一段。');
+      expect(output).toContain('> Second paragraph.\n\n第二段。');
+      // Identical code blocks should not be duplicated
+      expect(output.match(/```ts/g)?.length).toBe(1);
+      expect(formatBilingualDocument('A', '甲')).toBe('> A\n\n甲');
     } finally {
       await tmp.cleanup();
     }

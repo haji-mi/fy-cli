@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import type { Writable } from 'node:stream';
 import { Command, CommanderError } from 'commander';
+import { readClipboard, writeClipboard } from './clipboard.js';
 import {
   clearPersistedState,
   createFreshPreferences,
@@ -52,10 +53,13 @@ export interface CliDeps {
   chooseTargetLanguage?: (current: string) => Promise<string>;
   probeConcurrency?: number;
   probeTimeoutMs?: number;
+  readClipboardImpl?: () => Promise<string>;
+  writeClipboardImpl?: (text: string) => Promise<void>;
 }
 
 interface CliOptions {
   print?: boolean;
+  clip?: boolean;
   to?: string;
   from?: string;
   model?: string;
@@ -73,6 +77,7 @@ interface CliOptions {
   chunkChars?: string;
   resume?: boolean;
   review?: boolean;
+  bilingual?: boolean;
   report?: string;
   overwrite?: boolean;
 }
@@ -145,6 +150,7 @@ function buildProgram(io: IO): Command {
     .version(VERSION, '-V, --version', '显示版本号')
     .argument('[instruction...]', '首条指令或待翻译文本')
     .option('-p, --print', '非交互模式：输出译文后退出，适合脚本与管道')
+    .option('--clip', '从系统剪贴板读取待翻译文本，翻译后输出并写回剪贴板')
     .option('-t, --to <language>', '目标语言（名称或代码，如 日语 / ja）')
     .option('-f, --from <language>', '源语言（默认自动识别，可用 auto）')
     .option('-m, --model <id>', '指定模型 ID')
@@ -162,6 +168,7 @@ function buildProgram(io: IO): Command {
     .option('--chunk-chars <n>', '长文本分片字符预算（默认 4000）')
     .option('--resume', '从输出文件旁的检查点断点续跑')
     .option('--review', '翻译完成后进行可选二次审校')
+    .option('--bilingual', '文件模式输出双语对照 Markdown（原文引用块 + 译文交替）')
     .option('--report <file>', '将质量报告写入 JSON 文件')
     .option('--overwrite', '明确确认覆盖已存在的输出文件')
     .helpOption('-h, --help', '显示帮助')
@@ -306,6 +313,7 @@ async function runFileTranslation(
     chunkChars,
     resume: options.resume,
     review: options.review,
+    bilingual: options.bilingual,
     reportPath: options.report,
     overwrite: options.overwrite,
     interactive: deps.interactiveOverride ?? Boolean((deps.stdout as { isTTY?: boolean }).isTTY),
@@ -333,7 +341,7 @@ async function runPrintMode(
       ? rawInstructionRefs
       : [];
   const hasExplicitFileInput = Boolean(options.input) || instructionRefs.length > 0;
-  const stdinText = deps.stdin.isTTY || hasExplicitFileInput ? '' : await readAll(deps.stdin);
+  const stdinText = deps.stdin.isTTY || hasExplicitFileInput || Boolean(options.clip) ? '' : await readAll(deps.stdin);
   const refs: FileReference[] = options.input ? [{ raw: options.input, path: options.input }] : [];
   refs.push(...instructionRefs);
   if (refs.length === 0) {
@@ -364,8 +372,8 @@ async function runPrintMode(
     return await runFileTranslation(io, deps, effective, client, uniqueRefs[0].path, options);
   }
 
-  if (options.output || options.resume || options.report || options.overwrite) {
-    throw new FyError('usage', '--output / --resume / --report / --overwrite 仅用于文件模式', {
+  if (options.output || options.resume || options.report || options.overwrite || options.bilingual) {
+    throw new FyError('usage', '--output / --resume / --report / --overwrite / --bilingual 仅用于文件模式', {
       hint: '请用 -i <文件> 或 @文件路径 指定输入文件。',
     });
   }
@@ -373,6 +381,19 @@ async function runPrintMode(
   let effective = prefs;
   let payload = stdinText;
   let settingsMessage = '';
+
+  if (options.clip) {
+    const reader = deps.readClipboardImpl ?? readClipboard;
+    payload = await reader();
+    if (!payload.trim()) {
+      throw new FyError('usage', '系统剪贴板为空，没有可翻译的文本', {
+        hint: '请先复制要翻译的内容，再运行 fy --clip。',
+      });
+    }
+    if (!options.to && !options.from) {
+      effective = { ...effective, autoPair: ['zh', 'en'] };
+    }
+  }
 
   if (instruction) {
     const intent = routeIntent(instruction);
@@ -414,6 +435,11 @@ async function runPrintMode(
     outcome = await service.review(payload, outcome.text, resolved);
   }
   io.stdout.write(`${outcome.text}\n`);
+  if (options.clip) {
+    const writer = deps.writeClipboardImpl ?? writeClipboard;
+    await writer(outcome.text);
+    dim(io, '已将译文写回系统剪贴板。');
+  }
   for (const warning of outcome.warnings) dim(io, warning);
   return 0;
 }
@@ -464,7 +490,7 @@ export async function main(deps: CliDeps): Promise<number> {
     if (options.glossary) prefs.glossary = mergeGlossary(prefs.glossary ?? {}, await loadGlossary(options.glossary));
     if (options.review) prefs.review = true;
 
-    const printMode = Boolean(options.print) || !stdinIsTTY || Boolean(options.input);
+    const printMode = Boolean(options.print) || Boolean(options.clip) || !stdinIsTTY || Boolean(options.input);
     const timeoutMs = parseTimeout(options.timeout ?? deps.env.FY_CLI_TIMEOUT_MS);
     const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
     const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
@@ -662,6 +688,7 @@ export async function main(deps: CliDeps): Promise<number> {
         }
       },
       savePrefs,
+      writeClipboard: deps.writeClipboardImpl ?? writeClipboard,
     };
 
     return await runRepl({

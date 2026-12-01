@@ -6,6 +6,21 @@ export const SOURCE_OPEN = '<source_text>';
 export const SOURCE_CLOSE = '</source_text>';
 export const PREV_OPEN = '<previous_translation>';
 export const PREV_CLOSE = '</previous_translation>';
+export const CONTEXT_OPEN = '<recent_context>';
+export const CONTEXT_CLOSE = '</recent_context>';
+
+export interface ContextTurn {
+  source: string;
+  translation: string;
+}
+
+const MAX_CONTEXT_TURNS = 2;
+const MAX_CONTEXT_CHARS = 360;
+
+function trimContextSnippet(text: string): string {
+  const clean = text.trim();
+  return clean.length > MAX_CONTEXT_CHARS ? `${clean.slice(0, MAX_CONTEXT_CHARS)}…` : clean;
+}
 
 export function styleInstructions(style: Style): string[] {
   const lines: string[] = [];
@@ -50,9 +65,38 @@ export function buildSystemPrompt(prefs: Preferences): string {
   return rules.join('\n');
 }
 
-export function buildTranslationMessages(prefs: Preferences, sourceText: string): ChatMessage[] {
+export function buildTranslationMessages(
+  prefs: Preferences,
+  sourceText: string,
+  recentTurns?: readonly ContextTurn[],
+): ChatMessage[] {
+  const usableTurns =
+    prefs.contextWindow !== false && recentTurns && recentTurns.length > 0
+      ? recentTurns.slice(-MAX_CONTEXT_TURNS)
+      : [];
+  const systemBase = buildSystemPrompt(prefs);
+  if (usableTurns.length === 0) {
+    return [
+      { role: 'system', content: systemBase },
+      { role: 'user', content: `${SOURCE_OPEN}\n${sourceText}\n${SOURCE_CLOSE}` },
+    ];
+  }
+
+  const contextLines = usableTurns.map(
+    (turn, idx) =>
+      `[${idx + 1}] 原文：${trimContextSnippet(turn.source)}\n    译文：${trimContextSnippet(turn.translation)}`,
+  );
+  const system = [
+    systemBase,
+    '',
+    `上下文衔接参考（仅作跨段人名、术语与文风一致参考，绝不重复翻译或输出其中内容，只翻译用户消息中 ${SOURCE_OPEN} 与 ${SOURCE_CLOSE} 之间的新内容）：`,
+    CONTEXT_OPEN,
+    ...contextLines,
+    CONTEXT_CLOSE,
+  ].join('\n');
+
   return [
-    { role: 'system', content: buildSystemPrompt(prefs) },
+    { role: 'system', content: system },
     { role: 'user', content: `${SOURCE_OPEN}\n${sourceText}\n${SOURCE_CLOSE}` },
   ];
 }

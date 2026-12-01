@@ -8,6 +8,7 @@ import {
   buildRevisionMessages,
   buildTranslationMessages,
   maxTokensFor,
+  type ContextTurn,
 } from './prompts.js';
 
 export interface CleanResult {
@@ -94,6 +95,7 @@ export interface TranslationOutcome {
 export interface StreamOptions {
   onToken?: (delta: string) => void;
   onRetryNotice?: (reason: string) => void;
+  recentTurns?: readonly ContextTurn[];
 }
 
 function toOutcome(result: ChatResult, source: string): TranslationOutcome {
@@ -209,7 +211,7 @@ export class TranslationService {
     const tone = projectTone(prefs);
     const request = {
       model: prefs.model as string,
-      messages: buildTranslationMessages(prefs, text),
+      messages: buildTranslationMessages(prefs, text, streamOptions?.recentTurns),
       temperature: 0.2,
       top_p: 0.7,
       max_tokens: maxTokens,
