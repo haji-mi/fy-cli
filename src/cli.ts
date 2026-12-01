@@ -16,6 +16,7 @@ import { findLanguage, formatDirectionDescription, languageLabel } from './langu
 import {
   DEFAULT_PROBE_CONCURRENCY,
   DEFAULT_PROBE_TIMEOUT_MS,
+  DEFAULT_STARTUP_PROBE_LIMIT,
   ModelCatalog,
   ProbeStore,
   assertModelSelected,
@@ -118,6 +119,13 @@ function parseProbeConcurrency(value: string | undefined): number {
   const parsed = Number(value);
   if (!Number.isInteger(parsed) || parsed < 1 || parsed > 16) return DEFAULT_PROBE_CONCURRENCY;
   return parsed;
+}
+
+function parseProbeLimit(value: string | undefined): number | undefined {
+  if (!value) return DEFAULT_STARTUP_PROBE_LIMIT;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 0) return DEFAULT_STARTUP_PROBE_LIMIT;
+  return parsed === 0 ? undefined : parsed;
 }
 
 function parsePositiveInt(value: string | undefined, fallback: number, min: number, max: number, flag: string): number {
@@ -442,7 +450,7 @@ export async function main(deps: CliDeps): Promise<number> {
     const prefs = createFreshPreferences();
     if (options.to) prefs.targetLanguage = resolveLanguageOption(options.to, '目标语言');
     if (options.from) prefs.sourceLanguage = resolveLanguageOption(options.from, '源语言');
-    const explicitModel = options.model?.trim() || null;
+    const explicitModel = options.model?.trim() || deps.env.FY_MODEL?.trim() || null;
     if (explicitModel) prefs.model = explicitModel;
     if (options.preset) {
       const style = resolveStylePreset(prefs, options.preset);
@@ -460,6 +468,7 @@ export async function main(deps: CliDeps): Promise<number> {
     const timeoutMs = parseTimeout(options.timeout ?? deps.env.FY_CLI_TIMEOUT_MS);
     const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
     const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
+    const startupProbeLimit = parseProbeLimit(deps.env.FY_CLI_PROBE_LIMIT);
 
     let activeProvider = resolveProviderConfig(
       {
@@ -535,9 +544,16 @@ export async function main(deps: CliDeps): Promise<number> {
       };
       process.on('SIGINT', onProbeSigint);
       try {
+        // Fast-start path: when -m or FY_MODEL is specified, probe ONLY that model instead of scanning the full catalog.
+        if (targetExplicitModel) {
+          return await probeAndFilterModels(selectorDeps, {
+            signal: probeAbort.signal,
+            models: [{ id: targetExplicitModel, ownedBy: null }],
+          });
+        }
         return await probeAndFilterModels(selectorDeps, {
           signal: probeAbort.signal,
-          extraModels: targetExplicitModel ? [targetExplicitModel] : undefined,
+          maxCandidates: startupProbeLimit,
         });
       } finally {
         process.removeListener('SIGINT', onProbeSigint);
@@ -552,6 +568,16 @@ export async function main(deps: CliDeps): Promise<number> {
           status: 401,
           hint: `API Key 无效或已过期。请检查 ${currentProvider.name} 的密钥配置（${currentProvider.envKey}）。`,
         });
+      }
+      if (explicitModel) {
+        const failed = discovery.records[explicitModel];
+        throw new FyError(
+          'model',
+          `指定模型 ${explicitModel} 当前不可连通${failed?.detail ? `：${failed.detail}` : ''}`,
+          {
+            hint: '去掉 -m / FY_MODEL 让 fy 自动选用可连通模型，或更换其他可连通模型。',
+          },
+        );
       }
       throw new FyError('model', `未从 ${currentProvider.name} 检测到任何可连通模型`, {
         hint: '请检查网络连接、代理设置、Base URL 或 API Key 权限后重试。',

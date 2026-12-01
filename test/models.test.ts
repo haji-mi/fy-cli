@@ -8,6 +8,7 @@ import {
   ProbeStore,
   assertModelSelected,
   discoverReachableModels,
+  isLikelyNonChatModel,
   probeModel,
   searchModels,
 } from '../src/models.js';
@@ -336,5 +337,59 @@ describe('discoverReachableModels', () => {
     expect(result.reachable.map((entry) => entry.model.id)).toEqual(['bilingual/m']);
     expect(result.records['oneway/m']?.status).toBe('invalid');
     expect(result.records['oneway/m']?.detail).toContain('双向复核未通过');
+  });
+
+  it('skips non-chat models (embeddings, audio, image, guard) before probing', async () => {
+    const probed: string[] = [];
+    const client = makeClient(async (url, init) => {
+      if (url.endsWith('/models')) {
+        return modelsResponse([
+          'baai/bge-m3-embed',
+          'openai/whisper-large-v3',
+          'black-forest-labs/flux.1-dev',
+          'nvidia/nemoguard-content-safety',
+          'qwen/qwen2.5-32b-instruct',
+        ]);
+      }
+      const body = JSON.parse(String(init.body)) as { model: string };
+      probed.push(body.model);
+      return chatResponse('今天天气很好。');
+    });
+
+    expect(isLikelyNonChatModel('baai/bge-m3-embed')).toBe(true);
+    expect(isLikelyNonChatModel('qwen/qwen2.5-32b-instruct')).toBe(false);
+
+    const result = await discoverReachableModels(client, 'zh', { concurrency: 4 });
+    expect(probed).toEqual(['qwen/qwen2.5-32b-instruct']);
+    expect(result.skippedNonChatCount).toBe(4);
+    expect(result.reachable.map((e) => e.model.id)).toEqual(['qwen/qwen2.5-32b-instruct']);
+  });
+
+  it('prioritizes mainstream chat families when capping candidates and penalizes tiny models on auto-pick', async () => {
+    const probed: string[] = [];
+    const client = makeClient(async (url, init) => {
+      if (url.endsWith('/models')) {
+        return modelsResponse([
+          'acme/obscure-a',
+          'acme/obscure-b',
+          'meta/llama-3.2-1b-instruct',
+          'qwen/qwen2.5-32b-instruct',
+          'deepseek-ai/deepseek-v3',
+        ]);
+      }
+      const body = JSON.parse(String(init.body)) as { model: string };
+      probed.push(body.model);
+      if (body.model === 'qwen/qwen2.5-32b-instruct') {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      return chatResponse('今天天气很好。');
+    });
+
+    const capped = await discoverReachableModels(client, 'zh', { maxCandidates: 3, concurrency: 3 });
+    expect(capped.cappedCount).toBe(2);
+    expect(probed).toContain('qwen/qwen2.5-32b-instruct');
+    expect(probed).toContain('deepseek-ai/deepseek-v3');
+    // Capable 32B/flagship models should rank ahead of a slightly faster 1B tiny model
+    expect(capped.reachable[0]?.model.id).not.toBe('meta/llama-3.2-1b-instruct');
   });
 });

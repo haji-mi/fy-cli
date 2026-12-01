@@ -672,6 +672,41 @@ describe('interactive fresh startup & model connectivity probing', () => {
     expect(bad.err).toContain('指定模型 dead/m 当前不可连通');
   });
 
+  it('fast-starts interactive and print mode when FY_MODEL is set without scanning /models', async () => {
+    let modelsEndpointCalls = 0;
+    const probedModels: string[] = [];
+    const fetchImpl: FetchLike = async (url, init) => {
+      if (url.endsWith('/models')) {
+        modelsEndpointCalls += 1;
+        return modelsResponse(['a/m', 'b/m', 'pinned/model']);
+      }
+      const body = JSON.parse(String(init.body)) as { model: string; messages: { content: string }[] };
+      probedModels.push(body.model);
+      const userText = body.messages[1]?.content ?? '';
+      if (userText.includes('今天天气很好，我想喝一杯茶。')) return chatResponse('The weather is nice today.');
+      return chatResponse('今天天气很好。');
+    };
+
+    const interactive = await run([], {
+      tty: true,
+      interactiveOverride: true,
+      env: { FY_MODEL: 'pinned/model' },
+      stdin: '/status\n/exit\n',
+      fetchImpl,
+    });
+    expect(interactive.code).toBe(0);
+    expect(modelsEndpointCalls).toBe(0);
+    expect(new Set(probedModels)).toEqual(new Set(['pinned/model']));
+    expect(interactive.err).toContain('模型：pinned/model');
+
+    const print = await run(['-p', 'Hello'], {
+      env: { FY_MODEL: 'pinned/model' },
+      fetchImpl: okFetch('你好'),
+    });
+    expect(print.code).toBe(0);
+    expect(print.out).toBe('你好\n');
+  });
+
   it('exits with code 6 when no models are reachable and code 3 on 401 auth failure', async () => {
     const noModels = await run([], {
       tty: true,

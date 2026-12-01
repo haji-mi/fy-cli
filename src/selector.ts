@@ -36,6 +36,8 @@ export interface SelectOptions {
 export interface ProbeAllOptions {
   signal?: AbortSignal;
   extraModels?: readonly string[];
+  models?: readonly ModelInfo[];
+  maxCandidates?: number;
   silent?: boolean;
 }
 
@@ -80,6 +82,8 @@ export async function probeAndFilterModels(
       timeoutMs: deps.probeTimeoutMs,
       signal: options.signal,
       extraModels: options.extraModels,
+      models: options.models,
+      maxCandidates: options.maxCandidates,
       secondaryTargetLanguage,
       onProgress: (progress) => {
         if (silent || !deps.io.isTTY || progress.total <= 1) return;
@@ -103,19 +107,24 @@ export async function probeAndFilterModels(
   await deps.probes.replaceAll(reachableRecords);
 
   if (!silent) {
+    const notes: string[] = [];
+    if (result.skippedNonChatCount > 0) notes.push(`已跳过 ${result.skippedNonChatCount} 个非对话模型`);
+    if (result.cappedCount > 0) notes.push(`其余 ${result.cappedCount} 个可用 /model refresh 全量探测`);
+    const noteText = notes.length > 0 ? `（${notes.join('，')}）` : '';
+
     if (result.reachable.length > 0) {
       if (result.total === 1) {
         const only = result.reachable[0];
         const latency = only?.record.latencyMs !== undefined ? `（${only.record.latencyMs}ms）` : '';
-        success(deps.io, `模型连通性正常：${only?.model.id ?? ''}${latency}`);
+        success(deps.io, `模型连通性正常：${only?.model.id ?? ''}${latency}${noteText}`);
       } else {
         success(
           deps.io,
-          `连通性检测完成：共 ${result.total} 个模型，保留 ${result.reachable.length} 个可连通模型`,
+          `连通性检测完成：共 ${result.total} 个模型，保留 ${result.reachable.length} 个可连通模型${noteText}`,
         );
       }
     } else {
-      warn(deps.io, `连通性检测完成：共 ${result.total} 个模型，0 个可连通`);
+      warn(deps.io, `连通性检测完成：共 ${result.total} 个模型，0 个可连通${noteText}`);
     }
   }
 

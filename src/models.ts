@@ -9,6 +9,51 @@ import { stripTranslationDecorations } from './translate.js';
 export const CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_PROBE_CONCURRENCY = 6;
 export const DEFAULT_PROBE_TIMEOUT_MS = 10_000;
+export const DEFAULT_STARTUP_PROBE_LIMIT = 24;
+
+const NON_CHAT_MODEL_PATTERN =
+  /(?:^|[/\-_.])(?:embed|embeddings?|rerank(?:er)?|bge|e5|nvclip|colbert|whisper|tts|stt|speech|transcribe|parakeet|riva|canary|fastpitch|hifigan|audio|dall-?e|stable-?diffusion|sdxl|flux|imagen|cosmos|edify|trellis|corrdiff|fourcastnet|alphafold|esmfold|diffdock|molmim|genmol|paligemma|grounding-?dino|kosmos|deplot|neva|ocr|paddleocr|nv-?ingest|moderation|guard|shield|reward|nemoguard|aegis|jailbreak|safety|topic-?control|parse)(?:$|[/\-_.0-9])/i;
+
+const PRIORITY_CHAT_PATTERNS: readonly RegExp[] = [
+  /qwen/i,
+  /deepseek/i,
+  /gpt-?(?:4|5|o)/i,
+  /claude/i,
+  /glm/i,
+  /minimax/i,
+  /kimi|moonshot/i,
+  /llama-?3/i,
+  /gemma-?[23]/i,
+  /mistral|mixtral/i,
+  /nemotron/i,
+  /command-?r|internlm|yi-/i,
+];
+
+const TINY_MODEL_PATTERN = /(?:^|[/\-_.])(?:0\.5b|1b|1\.5b|2b|3b|tiny|micro)(?:$|[/\-_.])/i;
+const TINY_MODEL_LATENCY_PENALTY_MS = 800;
+
+export function isLikelyNonChatModel(modelId: string): boolean {
+  return NON_CHAT_MODEL_PATTERN.test(modelId);
+}
+
+export function modelTranslationPriority(modelId: string): number {
+  let score = 0;
+  for (let i = 0; i < PRIORITY_CHAT_PATTERNS.length; i += 1) {
+    if (PRIORITY_CHAT_PATTERNS[i]?.test(modelId)) {
+      score += 100 - i * 4;
+      break;
+    }
+  }
+  if (/instruct|chat/i.test(modelId)) score += 10;
+  if (TINY_MODEL_PATTERN.test(modelId)) score -= 30;
+  return score;
+}
+
+export function effectiveModelRankLatency(modelId: string, latencyMs: number | undefined): number {
+  const base = latencyMs ?? Number.MAX_SAFE_INTEGER;
+  if (base === Number.MAX_SAFE_INTEGER) return base;
+  return TINY_MODEL_PATTERN.test(modelId) ? base + TINY_MODEL_LATENCY_PENALTY_MS : base;
+}
 
 export type ModelStatus = 'verified' | 'unverified' | 'unavailable' | 'invalid';
 
@@ -355,11 +400,16 @@ export interface DiscoverOptions {
   extraModels?: readonly string[];
   models?: readonly ModelInfo[];
   secondaryTargetLanguage?: string;
+  skipNonChat?: boolean;
+  maxCandidates?: number;
   onProgress?: (progress: ProbeProgress) => void;
 }
 
 export interface DiscoveryResult {
   total: number;
+  catalogTotal: number;
+  skippedNonChatCount: number;
+  cappedCount: number;
   reachable: ReachableModel[];
   unreachableCount: number;
   records: Record<string, ProbeRecord>;
@@ -375,23 +425,51 @@ export async function discoverReachableModels(
   const now = options.now ?? Date.now;
   const fetchedAt = now();
   const baseModels = options.models ? [...options.models] : await client.listModels(options.signal);
+  const skipNonChat = options.skipNonChat ?? options.models === undefined;
+  const extraSet = new Set((options.extraModels ?? []).map((id) => id.trim()).filter(Boolean));
   const byId = new Map<string, ModelInfo>();
+  let skippedNonChatCount = 0;
+
   for (const model of baseModels) {
     const id = model.id.trim();
-    if (id && !byId.has(id)) {
-      byId.set(id, { id, ownedBy: model.ownedBy ?? null });
+    if (!id || byId.has(id)) continue;
+    if (skipNonChat && !extraSet.has(id) && isLikelyNonChatModel(id)) {
+      skippedNonChatCount += 1;
+      continue;
     }
+    byId.set(id, { id, ownedBy: model.ownedBy ?? null });
   }
-  for (const extra of options.extraModels ?? []) {
-    const id = extra.trim();
-    if (id && !byId.has(id)) {
+  for (const id of extraSet) {
+    if (!byId.has(id)) {
       byId.set(id, { id, ownedBy: null });
     }
   }
 
-  const candidates = [...byId.values()];
+  let candidates = [...byId.values()];
+  const catalogTotal = candidates.length + skippedNonChatCount;
+  let cappedCount = 0;
+  if (options.maxCandidates !== undefined && options.maxCandidates > 0 && candidates.length > options.maxCandidates) {
+    candidates.sort((a, b) => {
+      const extraA = extraSet.has(a.id) ? 1 : 0;
+      const extraB = extraSet.has(b.id) ? 1 : 0;
+      if (extraA !== extraB) return extraB - extraA;
+      return modelTranslationPriority(b.id) - modelTranslationPriority(a.id) || a.id.localeCompare(b.id);
+    });
+    cappedCount = candidates.length - options.maxCandidates;
+    candidates = candidates.slice(0, options.maxCandidates);
+  }
+
   if (candidates.length === 0) {
-    return { total: 0, reachable: [], unreachableCount: 0, records: {}, fetchedAt };
+    return {
+      total: 0,
+      catalogTotal,
+      skippedNonChatCount,
+      cappedCount,
+      reachable: [],
+      unreachableCount: 0,
+      records: {},
+      fetchedAt,
+    };
   }
 
   const concurrency = Math.max(1, Math.min(16, Math.floor(options.concurrency ?? DEFAULT_PROBE_CONCURRENCY)));
@@ -500,13 +578,16 @@ export async function discoverReachableModels(
   }
 
   reachable.sort((a, b) => {
-    const latencyA = a.record.latencyMs ?? Number.MAX_SAFE_INTEGER;
-    const latencyB = b.record.latencyMs ?? Number.MAX_SAFE_INTEGER;
-    return latencyA - latencyB || a.model.id.localeCompare(b.model.id);
+    const rankA = effectiveModelRankLatency(a.model.id, a.record.latencyMs);
+    const rankB = effectiveModelRankLatency(b.model.id, b.record.latencyMs);
+    return rankA - rankB || a.model.id.localeCompare(b.model.id);
   });
 
   return {
     total: candidates.length,
+    catalogTotal,
+    skippedNonChatCount,
+    cappedCount,
     reachable,
     unreachableCount: candidates.length - reachable.length,
     records,
