@@ -27,7 +27,7 @@ export function buildSystemPrompt(prefs: Preferences): string {
     `2. 必须使用 ${languagePromptName(prefs.targetLanguage)} 输出译文，绝不能原样照抄源语言原文。即使输入是很短的词、拟声词、感叹词或网络口语（如“哈哈”“mua”“OK”），也要翻译为目标语言中最自然对应的表达（如“haha”“么么哒”“好的”）。`,
     '3. 只输出译文本身：不要解释、不要前言、不要总结、不要额外加引号或 Markdown 代码块（原文自带的除外）。',
     '4. 完整翻译全部内容，保持原有换行、段落、列表和缩进结构，不合并也不省略。',
-    '5. 仅在明确属于技术标记时才原样保留：数字、日期、单位、URL、邮箱、文件路径、代码、变量名、函数名、占位符（如 {name}、{{token}}、%s、$1）、Markdown 标记和 HTML 标签。若输入中出现 FYPROTECT 开头、以 Y 结尾的保护标记，必须逐字原样保留，不得翻译或改写。',
+    '5. 仅在明确属于技术标记时才原样保留：数字、日期、单位、URL、邮箱、文件路径、代码、变量名、函数名、LaTeX 数学公式（如 $E=mc^2$、$$...$$）、占位符（如 {name}、{{token}}、%s、$1）、Markdown 标记和 HTML 标签。若输入中出现 FYPROTECT 开头、以 Y 结尾的保护标记，必须逐字原样保留，不得翻译或改写。',
     `6. ${source}。`,
   ];
   let nextRule = 7;
