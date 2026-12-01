@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PREFERENCES, type Preferences } from '../src/config.js';
 import { NvidiaClient, type FetchLike } from '../src/nvidia.js';
-import { runRepl } from '../src/repl.js';
+import { completeSlashInput, runRepl } from '../src/repl.js';
 import { Session } from '../src/session.js';
 import { TranslationService } from '../src/translate.js';
 import type { TurnContext } from '../src/turn.js';
@@ -401,5 +401,39 @@ describe('REPL error handling', () => {
     input.write('/exit\n');
     expect(await done).toBe(0);
     expect(session.last?.translation).toBe('你好，世界');
+  });
+
+  it('provides slash command Tab completion and ignores plain text', () => {
+    expect(completeSlashInput('hello')).toEqual([[], 'hello']);
+    const [modelHits] = completeSlashInput('/mod');
+    expect(modelHits).toContain('/model');
+    expect(modelHits).toContain('/model refresh');
+    expect(modelHits).toContain('/model test');
+    const [ctxHits] = completeSlashInput('/con');
+    expect(ctxHits).toContain('/context on');
+    expect(ctxHits).toContain('/context off');
+  });
+
+  it('collects """ multiline blocks verbatim including leading slash lines', async () => {
+    const { calls, fetchImpl } = bodies();
+    const h = harness(fetchImpl);
+    h.input.write('"""\n/etc/nginx/nginx.conf\nsecond line\n"""\n');
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const messages = calls[0]?.messages as { content: string }[];
+    expect(messages[1]?.content).toContain('/etc/nginx/nginx.conf\nsecond line');
+    h.input.write('/exit\n');
+    expect(await h.done).toBe(0);
+  });
+
+  it('routes /file command to translateFile with quoted paths and directives', async () => {
+    const { fetchImpl } = bodies();
+    const translateFile = vi.fn(async (_refs: FileReference[], _instruction: string) => {});
+    const h = harness(fetchImpl, {}, translateFile);
+    h.input.write('/file "my docs/a.md" /翻译成日语\n');
+    await vi.waitFor(() => expect(translateFile).toHaveBeenCalledOnce());
+    expect(translateFile.mock.calls[0]?.[0]).toEqual([{ raw: 'my docs/a.md', path: 'my docs/a.md' }]);
+    expect(translateFile.mock.calls[0]?.[1]).toBe('/翻译成日语');
+    h.input.write('/exit\n');
+    expect(await h.done).toBe(0);
   });
 });

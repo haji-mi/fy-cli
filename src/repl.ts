@@ -22,6 +22,50 @@ export interface ReplDeps {
   secrets?: readonly string[];
 }
 
+export const SLASH_COMPLETIONS: readonly string[] = [
+  '/help',
+  '/model',
+  '/model refresh',
+  '/model test',
+  '/provider',
+  '/provider list',
+  '/lang',
+  '/to',
+  '/swap',
+  '/preset',
+  '/preset formal',
+  '/preset casual',
+  '/preset literal',
+  '/preset natural',
+  '/preset concise',
+  '/context',
+  '/context on',
+  '/context off',
+  '/copy',
+  '/file',
+  '/status',
+  '/clear',
+  '/uninstall',
+  '/exit',
+  '/汉译英',
+  '/英译汉',
+  '/中英互译',
+  '/再正式一点',
+  '/口语化',
+  '/直译',
+  '/意译',
+  '/简洁',
+  '/润色',
+  '/重译',
+];
+
+export function completeSlashInput(line: string): [string[], string] {
+  if (!line.startsWith('/')) return [[], line];
+  const lower = line.toLowerCase();
+  const hits = SLASH_COMPLETIONS.filter((cmd) => cmd.toLowerCase().startsWith(lower));
+  return [hits.length > 0 ? hits : [...SLASH_COMPLETIONS], line];
+}
+
 function formatPrompt(prefs: Preferences): string {
   return `[${formatDirectionBadge(prefs.sourceLanguage, prefs.targetLanguage, prefs.autoPair)}] > `;
 }
@@ -56,7 +100,7 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
   const providerName = commandCtx.getProvider?.().name;
   heading(io, providerName ? `fy · AI 翻译（${providerName}）` : 'fy · AI 翻译');
   info(io, `模型：${currentModel ?? '未选择'}${latencyText}${poolText} · 当前方向：${directionText}`);
-  dim(io, '全新会话状态 · 不带 / 直接翻译，加 / 下指令（/汉译英、/英译汉、/中英互译、/provider、/uninstall、/help）');
+  dim(io, '全新会话状态 · 不带 / 直接翻译，加 / 下指令（Tab 自动补全，输入 """ 进入多行模式，/help 查看帮助）');
   sessionDivider(io);
   info(io, '');
 
@@ -65,22 +109,24 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
     output: io.stderr,
     terminal: io.isTTY,
     prompt: formatPrompt(deps.session.prefs),
+    completer: completeSlashInput,
   });
 
   let inFlight: AbortController | null = null;
   let exiting = false;
   let buffer: string[] = [];
+  let multilineDraft: string[] | null = null;
   let timer: NodeJS.Timeout | null = null;
   let queue: Promise<void> = Promise.resolve();
   let lastSigint = 0;
   let settled = false;
 
-  async function processLine(line: string): Promise<boolean> {
+  async function processLine(line: string, forceTranslate = false): Promise<boolean> {
     const text = line.trim();
     if (!text) return false;
     try {
       inFlight = new AbortController();
-      if (text.startsWith('/')) {
+      if (!forceTranslate && text.startsWith('/')) {
         const result = await handleSlashCommand(text, commandCtx, inFlight.signal);
         if (result.exit) {
           exiting = true;
@@ -99,6 +145,13 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
   }
 
   function onSigint(): void {
+    if (multilineDraft !== null) {
+      multilineDraft = null;
+      warn(io, '已取消多行输入草稿');
+      rl.setPrompt(formatPrompt(deps.session.prefs));
+      rl.prompt();
+      return;
+    }
     if (inFlight) {
       inFlight.abort();
       warn(io, '已取消当前请求');
@@ -126,13 +179,13 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
       resolve(code);
     }
 
-    function flush(): void {
+    function flush(forceTranslate = false): void {
       timer = null;
       if (buffer.length === 0) return;
       const line = buffer.join('\n');
       buffer = [];
       queue = queue
-        .then(() => processLine(line))
+        .then(() => processLine(line, forceTranslate))
         .then((handled) => {
           rl.setPrompt(formatPrompt(deps.session.prefs));
           if (exiting) {
@@ -154,6 +207,40 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
 
     rl.on('line', (line) => {
       const trimmed = line.trim();
+
+      // Multiline compose mode triggered by """ on its own line.
+      if (multilineDraft !== null) {
+        if (trimmed === '"""') {
+          const payload = multilineDraft.join('\n');
+          multilineDraft = null;
+          rl.setPrompt(formatPrompt(deps.session.prefs));
+          if (!payload.trim()) {
+            dim(io, '多行输入为空，已取消。');
+            rl.prompt();
+            return;
+          }
+          buffer.push(payload);
+          flush(true);
+          return;
+        }
+        multilineDraft.push(line);
+        rl.prompt();
+        return;
+      }
+
+      if (trimmed === '"""') {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (buffer.length > 0) flush();
+        multilineDraft = [];
+        dim(io, '已进入多行输入模式，粘贴或输入多行正文后单独输入 """ 提交（Ctrl+C 取消）');
+        rl.setPrompt('... > ');
+        rl.prompt();
+        return;
+      }
+
       if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
         if (timer) {
           clearTimeout(timer);
@@ -172,6 +259,10 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
       if (timer) {
         clearTimeout(timer);
         timer = null;
+      }
+      if (multilineDraft && multilineDraft.length > 0) {
+        buffer.push(multilineDraft.join('\n'));
+        multilineDraft = null;
       }
       flush();
       queue.then(() => finish(0)).catch(() => finish(1));

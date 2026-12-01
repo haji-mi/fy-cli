@@ -67,6 +67,7 @@ const HELP_LINES = [
   '  /preset save <名称> 将当前文体保存为本次会话预设',
   '  /copy (或 /cp)    复制最新一条译文到系统剪贴板',
   '  /context [on|off] 查看或开关跨段滑动上下文（默认开启，保持术语一致）',
+  '  /file <路径>      翻译本地文件（可跟方向指令，如 /file README.md /翻译成英文）',
   '  /status           查看供应商、模型、方向、文体与可连通模型状态',
   '  /clear            清空当前会话上下文',
   '  /uninstall        清理本地残留缓存并查看完整卸载方式',
@@ -347,6 +348,28 @@ export async function handleSlashCommand(
     case '/uninstall':
       await printUninstallGuide(ctx.io, { cleanCache: true });
       return { exit: false };
+
+    case '/file': {
+      const translateFile = ctx.turnCtx?.translateFile;
+      if (!translateFile) {
+        warn(ctx.io, '当前上下文未启用文件翻译。');
+        return { exit: false };
+      }
+      const rawArgs = trimmed.slice(command.length).trim();
+      if (!rawArgs) {
+        warn(ctx.io, '用法：/file <文件路径> [方向指令]，例如 /file README.md /翻译成英文');
+        return { exit: false };
+      }
+      const quoted = /^(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+([\s\S]+))?$/.exec(rawArgs);
+      const filePath = (quoted?.[1] ?? quoted?.[2] ?? quoted?.[3] ?? '').trim();
+      const extraInstruction = (quoted?.[4] ?? '').trim();
+      if (!filePath) {
+        warn(ctx.io, '请提供有效的文件路径。');
+        return { exit: false };
+      }
+      await translateFile([{ raw: filePath, path: filePath }], extraInstruction, signal);
+      return { exit: false };
+    }
 
     default: {
       // Fall back to Chinese / natural-language slash directives (e.g. /汉译英, /英译汉, /中英互译, /再正式一点, /润色, /重译).

@@ -474,20 +474,23 @@ export async function main(deps: CliDeps): Promise<number> {
 
   try {
     const prefs = createFreshPreferences();
-    if (options.to) prefs.targetLanguage = resolveLanguageOption(options.to, '目标语言');
+    const targetOption = options.to?.trim() || deps.env.FY_TO?.trim() || undefined;
+    const presetOption = options.preset?.trim() || deps.env.FY_PRESET?.trim() || undefined;
+    const glossaryOption = options.glossary?.trim() || deps.env.FY_GLOSSARY?.trim() || undefined;
+    if (targetOption) prefs.targetLanguage = resolveLanguageOption(targetOption, '目标语言');
     if (options.from) prefs.sourceLanguage = resolveLanguageOption(options.from, '源语言');
     const explicitModel = options.model?.trim() || deps.env.FY_MODEL?.trim() || null;
     if (explicitModel) prefs.model = explicitModel;
-    if (options.preset) {
-      const style = resolveStylePreset(prefs, options.preset);
+    if (presetOption) {
+      const style = resolveStylePreset(prefs, presetOption);
       if (!style) {
-        throw new FyError('usage', `未知文体预设：${options.preset}`, {
+        throw new FyError('usage', `未知文体预设：${presetOption}`, {
           hint: '内置预设：formal / casual / literal / natural / concise；自定义预设可在会话中用 /preset save <名称> 创建。',
         });
       }
       prefs.style = style;
     }
-    if (options.glossary) prefs.glossary = mergeGlossary(prefs.glossary ?? {}, await loadGlossary(options.glossary));
+    if (glossaryOption) prefs.glossary = mergeGlossary(prefs.glossary ?? {}, await loadGlossary(glossaryOption));
     if (options.review) prefs.review = true;
 
     const printMode = Boolean(options.print) || Boolean(options.clip) || !stdinIsTTY || Boolean(options.input);
@@ -516,8 +519,8 @@ export async function main(deps: CliDeps): Promise<number> {
       return await runPrintMode(io, deps, prefs, client, instruction, options);
     }
 
-    // 交互拉起默认进入「中⇄英」自动互译，若命令行显式指定了 -t 或 -f 则尊重显式方向。
-    if (!options.to && !options.from) {
+    // 交互拉起默认进入「中⇄英」自动互译，若命令行或 FY_TO 显式指定了方向则尊重显式方向。
+    if (!targetOption && !options.from) {
       prefs.autoPair = ['zh', 'en'];
     }
 

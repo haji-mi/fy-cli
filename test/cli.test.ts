@@ -724,6 +724,19 @@ describe('interactive fresh startup & model connectivity probing', () => {
     });
     expect(print.code).toBe(0);
     expect(print.out).toBe('你好\n');
+
+    let envSystem = '';
+    const withEnvDefaults = await run(['-p', 'Hello'], {
+      env: { FY_MODEL: 'pinned/model', FY_TO: 'ja', FY_PRESET: 'formal' },
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
+        envSystem = body.messages[0]?.content ?? '';
+        return chatResponse('こんにちは');
+      },
+    });
+    expect(withEnvDefaults.code).toBe(0);
+    expect(envSystem).toContain('日语');
+    expect(envSystem).toContain('正式');
   });
 
   it('exits with code 6 when no models are reachable and code 3 on 401 auth failure', async () => {
