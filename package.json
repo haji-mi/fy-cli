@@ -15,14 +15,15 @@
     "ai",
     "repl"
   ],
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "fy": "dist/index.js"
   },
   "files": [
     "dist/index.js",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20.11.0"
