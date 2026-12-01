@@ -1536,6 +1536,237 @@ function mergeStyle(current, patch) {
   };
 }
 
+// src/localBridge.ts
+import { spawn as spawn2 } from "child_process";
+import { existsSync } from "fs";
+import os2 from "os";
+import path4 from "path";
+var HY_MT_MODEL_PATTERN = /(?:^|[/\-_.])(?:hy-?mt|hunyuan-?mt)(?:$|[/\-_.0-9])/i;
+var LOCAL_EMBEDDING_PATTERN = /(?:^|[/\-_.])(?:embed|embeddings?|rerank(?:er)?|bge|e5|nomic-embed)(?:$|[/\-_.0-9])/i;
+function isHyMtModel(modelId) {
+  if (!modelId) return false;
+  return HY_MT_MODEL_PATTERN.test(modelId.trim());
+}
+function defaultRunLmsCommand(executable, args, timeoutMs = 6e4) {
+  return new Promise((resolve2, reject) => {
+    const child = spawn2(executable, args, { windowsHide: true });
+    const outChunks = [];
+    const errChunks = [];
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill();
+      reject(new Error(`${executable} ${args.join(" ")} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout?.on("data", (chunk) => outChunks.push(Buffer.from(chunk)));
+    child.stderr?.on("data", (chunk) => errChunks.push(Buffer.from(chunk)));
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (code2) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve2({
+        code: code2 ?? 1,
+        stdout: Buffer.concat(outChunks).toString("utf8"),
+        stderr: Buffer.concat(errChunks).toString("utf8")
+      });
+    });
+    child.stdin?.end();
+  });
+}
+function findLmsExecutable(env = process.env, platform = process.platform, exists2 = existsSync) {
+  const binaryName = platform === "win32" ? "lms.exe" : "lms";
+  const defaultBin = path4.join(os2.homedir(), ".lmstudio", "bin", binaryName);
+  if (exists2(defaultBin)) return defaultBin;
+  const pathEnv = env.PATH ?? env.Path ?? "";
+  const separator = platform === "win32" ? ";" : ":";
+  for (const dir of pathEnv.split(separator)) {
+    const trimmed = dir.trim();
+    if (!trimmed) continue;
+    const candidate = path4.join(trimmed, binaryName);
+    if (exists2(candidate)) return candidate;
+  }
+  return null;
+}
+function parseLmsServerPort(output) {
+  const patterns = [
+    /running\s+on\s+port\s+(\d{2,5})/i,
+    /port\s*[:=]\s*(\d{2,5})/i,
+    /https?:\/\/(?:127\.0\.0\.1|localhost):(\d{2,5})/i
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(output);
+    if (match?.[1]) {
+      const port = Number(match[1]);
+      if (Number.isInteger(port) && port >= 1 && port <= 65535) return port;
+    }
+  }
+  return null;
+}
+function parseLmsListedLlms(output) {
+  const models = [];
+  let inLlmSection = false;
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^LLM\s+PARAMS\b/i.test(line)) {
+      inLlmSection = true;
+      continue;
+    }
+    if (/^EMBEDDING\s+PARAMS\b/i.test(line)) {
+      inLlmSection = false;
+      continue;
+    }
+    if (!inLlmSection) continue;
+    const id = line.split(/\s+/)[0]?.trim();
+    if (id && !LOCAL_EMBEDDING_PATTERN.test(id)) {
+      models.push(id);
+    }
+  }
+  return models;
+}
+function parseLmsLoadedModels(output) {
+  if (/No models are currently loaded/i.test(output)) return [];
+  const models = [];
+  let headerSeen = false;
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^IDENTIFIER\s+MODEL\b/i.test(line)) {
+      headerSeen = true;
+      continue;
+    }
+    if (!headerSeen) continue;
+    const id = line.split(/\s+/)[0]?.trim();
+    if (id && !LOCAL_EMBEDDING_PATTERN.test(id)) {
+      models.push(id);
+    }
+  }
+  return models;
+}
+function pickPreferredLocalModel(models, preferred) {
+  const cleaned = models.map((m) => m.trim()).filter((m) => m && !LOCAL_EMBEDDING_PATTERN.test(m));
+  if (cleaned.length === 0) return null;
+  if (preferred?.trim()) {
+    const needle = preferred.trim().toLowerCase();
+    const exact = cleaned.find((m) => m.toLowerCase() === needle);
+    if (exact) return exact;
+    const partial = cleaned.find((m) => m.toLowerCase().includes(needle));
+    if (partial) return partial;
+  }
+  const hyModel = cleaned.find((m) => isHyMtModel(m));
+  if (hyModel) return hyModel;
+  return cleaned[0] ?? null;
+}
+async function probeEndpointModels(baseUrl, fetchImpl, timeoutMs = 2500) {
+  try {
+    const response = await fetchImpl(`${baseUrl.replace(/\/+$/, "")}/models`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    if (!Array.isArray(payload?.data)) return null;
+    return payload.data.map((entry) => typeof entry?.id === "string" ? entry.id.trim() : "").filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+async function ensureLmStudioBridge(options) {
+  const fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
+  const runLms = options.runLms ?? defaultRunLmsCommand;
+  const silent = options.silent ?? false;
+  let activeBaseUrl = options.baseUrl.replace(/\/+$/, "");
+  let autoStarted = false;
+  let autoLoaded = false;
+  if (options.explicitBaseUrl) {
+    const models = await probeEndpointModels(activeBaseUrl, fetchImpl);
+    if (models) {
+      return {
+        baseUrl: activeBaseUrl,
+        modelId: pickPreferredLocalModel(models, options.preferredModel),
+        autoStarted: false,
+        autoLoaded: false
+      };
+    }
+  }
+  const lmsBin = (options.findLms ?? (() => findLmsExecutable(options.env)))();
+  let endpointModels = null;
+  if (lmsBin) {
+    const statusRes = await runLms(lmsBin, ["server", "status"], 1e4).catch(() => null);
+    const statusOutput = statusRes ? `${statusRes.stdout}
+${statusRes.stderr}` : "";
+    let port = parseLmsServerPort(statusOutput);
+    if (!port && /not running|OFF/i.test(statusOutput)) {
+      if (!silent) dim(options.io, "\u6B63\u5728\u542F\u52A8\u672C\u5730 LM Studio \u63A8\u7406\u670D\u52A1\u2026");
+      const startRes = await runLms(lmsBin, ["server", "start"], 3e4).catch(() => null);
+      const startOutput = startRes ? `${startRes.stdout}
+${startRes.stderr}` : "";
+      port = parseLmsServerPort(startOutput);
+      if (port) {
+        autoStarted = true;
+        if (!silent) success(options.io, `LM Studio \u672C\u5730\u670D\u52A1\u5DF2\u5C31\u7EEA\uFF08http://127.0.0.1:${port}/v1\uFF09`);
+      }
+    }
+    if (port && !options.explicitBaseUrl) {
+      activeBaseUrl = `http://127.0.0.1:${port}/v1`;
+    }
+    const psRes = await runLms(lmsBin, ["ps"], 1e4).catch(() => null);
+    const loaded = psRes ? parseLmsLoadedModels(`${psRes.stdout}
+${psRes.stderr}`) : [];
+    let selectedLoaded = pickPreferredLocalModel(loaded, options.preferredModel);
+    const needsTargetLoad = !selectedLoaded || options.preferredModel && !loaded.some((m) => m.toLowerCase() === options.preferredModel?.trim().toLowerCase());
+    if (needsTargetLoad) {
+      const lsRes = await runLms(lmsBin, ["ls"], 15e3).catch(() => null);
+      const installed = lsRes ? parseLmsListedLlms(`${lsRes.stdout}
+${lsRes.stderr}`) : [];
+      const toLoad = pickPreferredLocalModel(installed, options.preferredModel);
+      if (toLoad && !loaded.some((m) => m.toLowerCase() === toLoad.toLowerCase())) {
+        if (!silent) dim(options.io, `\u6B63\u5728\u52A0\u8F7D\u672C\u5730\u7FFB\u8BD1\u6A21\u578B ${toLoad}\u2026`);
+        const loadRes = await runLms(lmsBin, ["load", toLoad, "--yes"], 9e4).catch(() => null);
+        if (loadRes && loadRes.code === 0) {
+          autoLoaded = true;
+          selectedLoaded = toLoad;
+          if (!silent) success(options.io, `\u672C\u5730\u7FFB\u8BD1\u6A21\u578B\u5DF2\u52A0\u8F7D\uFF1A${toLoad}`);
+        }
+      }
+    }
+    endpointModels = await probeEndpointModels(activeBaseUrl, fetchImpl, 5e3);
+    if (endpointModels) {
+      const resolvedModel = selectedLoaded ?? pickPreferredLocalModel(endpointModels, options.preferredModel);
+      return {
+        baseUrl: activeBaseUrl,
+        modelId: resolvedModel,
+        autoStarted,
+        autoLoaded
+      };
+    }
+  }
+  const fallbackUrls = options.explicitBaseUrl ? [activeBaseUrl] : [.../* @__PURE__ */ new Set([activeBaseUrl, "http://127.0.0.1:1234/v1", "http://127.0.0.1:1235/v1"])];
+  for (const candidateUrl of fallbackUrls) {
+    const models = await probeEndpointModels(candidateUrl, fetchImpl);
+    if (models) {
+      return {
+        baseUrl: candidateUrl,
+        modelId: pickPreferredLocalModel(models, options.preferredModel),
+        autoStarted,
+        autoLoaded
+      };
+    }
+  }
+  throw new FyError("network", `\u65E0\u6CD5\u8FDE\u63A5\u672C\u5730 LM Studio \u670D\u52A1\uFF08${activeBaseUrl}\uFF09`, {
+    hint: lmsBin ? "\u8BF7\u786E\u8BA4 LM Studio \u672C\u5730\u6A21\u578B\u5DF2\u4E0B\u8F7D\u5E76\u5C1D\u8BD5\u624B\u52A8\u6267\u884C lms server start \u4E0E lms load hy-mt3-1.8b\u3002" : "\u8BF7\u5148\u5B89\u88C5\u5E76\u542F\u52A8 LM Studio Local Server\uFF08\u9ED8\u8BA4\u7AEF\u53E3 1234/1235\uFF09\uFF0C\u6216\u901A\u8FC7 --base-url \u6307\u5B9A\u672C\u5730\u63A8\u7406\u670D\u52A1\u5730\u5740\u3002"
+  });
+}
+
 // src/models.ts
 import { rm as rm3 } from "fs/promises";
 
@@ -1593,7 +1824,43 @@ function buildSystemPrompt(prefs) {
   }
   return rules.join("\n");
 }
+function buildHyMtTranslationMessages(prefs, sourceText, recentTurns) {
+  const targetLang = findLanguage(prefs.targetLanguage);
+  const isZhTarget = prefs.targetLanguage === "zh" || prefs.targetLanguage === "zh-TW";
+  const targetZhName = prefs.targetLanguage === "zh-TW" ? "\u7E41\u4F53\u4E2D\u6587" : "\u4E2D\u6587";
+  const targetEnName = targetLang?.english ?? prefs.targetLanguage;
+  const prefixSections = [];
+  const glossaryEntries = Object.entries(prefs.glossary ?? {});
+  if (glossaryEntries.length > 0) {
+    const terms = glossaryEntries.slice(0, 100).map(([src, dst]) => `${src} \u7FFB\u8BD1\u6210 ${dst}`);
+    prefixSections.push(`\u53C2\u8003\u4E0B\u9762\u7684\u7FFB\u8BD1\uFF1A
+${terms.join("\n")}`);
+  }
+  const usableTurns = prefs.contextWindow !== false && recentTurns && recentTurns.length > 0 ? recentTurns.slice(-MAX_CONTEXT_TURNS) : [];
+  if (usableTurns.length > 0) {
+    const ctxLines = usableTurns.map(
+      (turn) => `${trimContextSnippet(turn.source)} => ${trimContextSnippet(turn.translation)}`
+    );
+    prefixSections.push(`\u53C2\u8003\u4E0A\u6587\u8BD1\u6CD5\uFF08\u4E0D\u8981\u91CD\u590D\u8F93\u51FA\u4E0A\u6587\uFF09\uFF1A
+${ctxLines.join("\n")}`);
+  }
+  const extraRules = [];
+  const style = styleInstructions(prefs.style);
+  if (style.length > 0) extraRules.push(...style);
+  if (prefs.preserve.length > 0) extraRules.push(...prefs.preserve);
+  if (sourceText.includes("FYPROTECT")) {
+    extraRules.push("\u539F\u6587\u4E2D\u7684 FYPROTECT...Y \u4FDD\u62A4\u6807\u8BB0\u5FC5\u987B\u9010\u5B57\u539F\u6837\u4FDD\u7559\uFF0C\u4E0D\u5F97\u7FFB\u8BD1\u6216\u5220\u6539\u3002");
+  }
+  const baseInstruction = isZhTarget ? `\u5C06\u4EE5\u4E0B\u6587\u672C\u7FFB\u8BD1\u4E3A${targetZhName}\uFF0C\u6CE8\u610F\u53EA\u9700\u8981\u8F93\u51FA\u7FFB\u8BD1\u540E\u7684\u7ED3\u679C\uFF0C\u4E0D\u8981\u989D\u5916\u89E3\u91CA${extraRules.length > 0 ? `\uFF08\u8981\u6C42\uFF1A${extraRules.join("\uFF1B")}\uFF09` : ""}\uFF1A` : `Translate the following segment into ${targetEnName}, without additional explanation.${extraRules.length > 0 ? ` Requirements: ${extraRules.join("; ")}` : ""}`;
+  const promptParts = [...prefixSections, `${baseInstruction}
+
+${sourceText}`];
+  return [{ role: "user", content: promptParts.join("\n\n") }];
+}
 function buildTranslationMessages(prefs, sourceText, recentTurns) {
+  if (isHyMtModel(prefs.model)) {
+    return buildHyMtTranslationMessages(prefs, sourceText, recentTurns);
+  }
   const usableTurns = prefs.contextWindow !== false && recentTurns && recentTurns.length > 0 ? recentTurns.slice(-MAX_CONTEXT_TURNS) : [];
   const systemBase = buildSystemPrompt(prefs);
   if (usableTurns.length === 0) {
@@ -1700,10 +1967,10 @@ function probeSample(targetLanguage) {
   }
   return { source: "The weather is nice today, and I would like a cup of tea.", expectedScript: script, strict: true };
 }
-function buildProbeMessages(targetLanguage) {
+function buildProbeMessages(targetLanguage, modelId) {
   const sample = probeSample(targetLanguage);
   const prefs = {
-    model: null,
+    model: modelId ?? null,
     targetLanguage,
     sourceLanguage: "auto",
     style: { register: "neutral", literalness: "balanced", extra: [] },
@@ -1935,6 +2202,7 @@ var DEFAULT_PROBE_TIMEOUT_MS = 1e4;
 var DEFAULT_STARTUP_PROBE_LIMIT = 24;
 var NON_CHAT_MODEL_PATTERN = /(?:^|[/\-_.])(?:embed|embeddings?|rerank(?:er)?|bge|e5|nvclip|colbert|whisper|tts|stt|speech|transcribe|parakeet|riva|canary|fastpitch|hifigan|audio|dall-?e|stable-?diffusion|sdxl|flux|imagen|cosmos|edify|trellis|corrdiff|fourcastnet|alphafold|esmfold|diffdock|molmim|genmol|paligemma|grounding-?dino|kosmos|deplot|neva|ocr|paddleocr|nv-?ingest|moderation|guard|shield|reward|nemoguard|aegis|jailbreak|safety|topic-?control|parse)(?:$|[/\-_.0-9])/i;
 var PRIORITY_CHAT_PATTERNS = [
+  /hy-?mt|hunyuan-?mt/i,
   /qwen/i,
   /deepseek/i,
   /gpt-?(?:4|5|o)/i,
@@ -1962,13 +2230,13 @@ function modelTranslationPriority(modelId) {
     }
   }
   if (/instruct|chat/i.test(modelId)) score += 10;
-  if (TINY_MODEL_PATTERN.test(modelId)) score -= 30;
+  if (!isHyMtModel(modelId) && TINY_MODEL_PATTERN.test(modelId)) score -= 30;
   return score;
 }
 function effectiveModelRankLatency(modelId, latencyMs) {
   const base = latencyMs ?? Number.MAX_SAFE_INTEGER;
   if (base === Number.MAX_SAFE_INTEGER) return base;
-  return TINY_MODEL_PATTERN.test(modelId) ? base + TINY_MODEL_LATENCY_PENALTY_MS : base;
+  return !isHyMtModel(modelId) && TINY_MODEL_PATTERN.test(modelId) ? base + TINY_MODEL_LATENCY_PENALTY_MS : base;
 }
 var STATUS_LABELS = {
   verified: "\u5DF2\u9A8C\u8BC1",
@@ -2152,7 +2420,7 @@ async function probeModel(client, modelId, targetLanguage, options = {}) {
     const result = await client.chat(
       {
         model: modelId,
-        messages: buildProbeMessages(targetLanguage),
+        messages: buildProbeMessages(targetLanguage, modelId),
         temperature: 0,
         max_tokens: 256,
         targetLanguage,
@@ -2791,6 +3059,15 @@ var PROVIDER_PRESETS = [
     description: "\u805A\u5408\u5168\u7403\u4E3B\u6D41\u6A21\u578B\uFF0C\u7EDF\u4E00 OpenAI \u517C\u5BB9\u63A5\u53E3"
   },
   {
+    id: "lmstudio",
+    name: "LM Studio\uFF08\u672C\u5730 HY-MT / GGUF \u6A21\u578B\uFF09",
+    baseUrl: "http://127.0.0.1:1234/v1",
+    envKey: "LMSTUDIO_API_KEY",
+    requiresKey: false,
+    docsUrl: "https://lmstudio.ai",
+    description: "\u81EA\u52A8\u6865\u63A5\u672C\u5730 LM Studio \u4E0E HY-MT \u7FFB\u8BD1\u6A21\u578B\uFF0C\u514D Key \u79BB\u7EBF\u6BEB\u79D2\u7EA7\u54CD\u5E94"
+  },
+  {
     id: "ollama",
     name: "Ollama\uFF08\u672C\u5730\u6A21\u578B\uFF09",
     baseUrl: "http://127.0.0.1:11434/v1",
@@ -2809,11 +3086,21 @@ var PROVIDER_PRESETS = [
     description: "\u586B\u5199\u4EFB\u610F OpenAI \u517C\u5BB9 API \u57FA\u5730\u5740\uFF08Base URL\uFF09\u4E0E\u5BC6\u94A5"
   }
 ];
+var PROVIDER_ALIASES = {
+  lms: "lmstudio",
+  "lm-studio": "lmstudio",
+  hy: "lmstudio",
+  hymt: "lmstudio",
+  "hy-mt": "lmstudio",
+  hunyuan: "lmstudio",
+  local: "lmstudio"
+};
 function findProviderPreset(id) {
   if (!id) return null;
   const normalized = id.trim().toLowerCase();
   if (!normalized) return null;
-  return PROVIDER_PRESETS.find((preset) => preset.id === normalized) ?? null;
+  const resolvedId = PROVIDER_ALIASES[normalized] ?? normalized;
+  return PROVIDER_PRESETS.find((preset) => preset.id === resolvedId) ?? null;
 }
 function normalizeBaseUrl(raw) {
   const trimmed = raw.trim().replace(/\/+$/, "");
@@ -2938,6 +3225,9 @@ function formatEnvSetupHints(provider) {
   if (provider.id === "custom") {
     lines.push(`PowerShell\uFF08\u6C38\u4E45\u751F\u6548\uFF09\uFF1Asetx FY_PROVIDER "custom"; setx FY_BASE_URL "${provider.baseUrl}"; setx FY_API_KEY "<\u4F60\u7684\u5BC6\u94A5>"`);
     lines.push(`macOS / Linux\uFF08\u5199\u5165 ~/.zshrc\uFF09\uFF1Aexport FY_PROVIDER="custom" FY_BASE_URL="${provider.baseUrl}" FY_API_KEY="<\u4F60\u7684\u5BC6\u94A5>"`);
+  } else if (provider.id === "lmstudio") {
+    lines.push(`PowerShell\uFF08\u6C38\u4E45\u751F\u6548\uFF09\uFF1Asetx FY_PROVIDER "lmstudio"\uFF08\u6216\u968F\u65F6\u76F4\u63A5\u8FD0\u884C fy --hy\uFF09`);
+    lines.push(`macOS / Linux\uFF08\u5199\u5165 ~/.zshrc\uFF09\uFF1Aexport FY_PROVIDER="lmstudio"`);
   } else if (provider.id === "ollama") {
     lines.push(`PowerShell\uFF08\u6C38\u4E45\u751F\u6548\uFF09\uFF1Asetx FY_PROVIDER "ollama"; setx FY_BASE_URL "${provider.baseUrl}"`);
     lines.push(`macOS / Linux\uFF08\u5199\u5165 ~/.zshrc\uFF09\uFF1Aexport FY_PROVIDER="ollama" FY_BASE_URL="${provider.baseUrl}"`);
@@ -4155,7 +4445,7 @@ function parsePositiveInt(value, fallback, min, max, flag) {
 }
 function buildProgram(io) {
   const program = new Command();
-  program.name("fy").description("\u4F1A\u8BDD\u5F0F AI \u7FFB\u8BD1\u547D\u4EE4\u884C\u5DE5\u5177\uFF08\u652F\u6301\u81EA\u5B9A\u4E49\u4EFB\u610F OpenAI \u517C\u5BB9\u4F9B\u5E94\u5546\uFF09").version(VERSION, "-V, --version", "\u663E\u793A\u7248\u672C\u53F7").argument("[instruction...]", "\u9996\u6761\u6307\u4EE4\u6216\u5F85\u7FFB\u8BD1\u6587\u672C").option("-p, --print", "\u975E\u4EA4\u4E92\u6A21\u5F0F\uFF1A\u8F93\u51FA\u8BD1\u6587\u540E\u9000\u51FA\uFF0C\u9002\u5408\u811A\u672C\u4E0E\u7BA1\u9053").option("--clip", "\u4ECE\u7CFB\u7EDF\u526A\u8D34\u677F\u8BFB\u53D6\u5F85\u7FFB\u8BD1\u6587\u672C\uFF0C\u7FFB\u8BD1\u540E\u8F93\u51FA\u5E76\u5199\u56DE\u526A\u8D34\u677F").option("-t, --to <language>", "\u76EE\u6807\u8BED\u8A00\uFF08\u540D\u79F0\u6216\u4EE3\u7801\uFF0C\u5982 \u65E5\u8BED / ja\uFF09").option("-f, --from <language>", "\u6E90\u8BED\u8A00\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF0C\u53EF\u7528 auto\uFF09").option("-m, --model <id>", "\u6307\u5B9A\u6A21\u578B ID").option("--provider <name>", "\u6A21\u578B\u4F9B\u5E94\u5546\uFF1Anvidia / deepseek / openai / siliconflow / openrouter / ollama / custom").option("--base-url <url>", "\u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9 API \u57FA\u5730\u5740\uFF08Base URL\uFF09").option("--api-key <key>", "\u672C\u6B21\u4F7F\u7528\u7684 API Key\uFF08\u4E0D\u843D\u76D8\uFF1B\u5EFA\u8BAE\u4F18\u5148\u901A\u8FC7\u73AF\u5883\u53D8\u91CF\u914D\u7F6E\uFF09").option("--timeout <ms>", "\u5355\u6B21\u8BF7\u6C42\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 120000\uFF09").option("--refresh-models", "\u517C\u5BB9\u9009\u9879\uFF08\u4EA4\u4E92\u542F\u52A8\u9ED8\u8BA4\u5B9E\u65F6\u62C9\u53D6\u5E76\u68C0\u6D4B\u53EF\u8FDE\u901A\u6A21\u578B\uFF09").option("--uninstall", "\u6E05\u7406\u672C\u5730\u6B8B\u7559\u7F13\u5B58\u5E76\u663E\u793A\u5B8C\u6574\u5378\u8F7D\u65B9\u6CD5").option("-i, --input <file>", "\u8F93\u5165\u6587\u4EF6\uFF08\u4E5F\u53EF\u7528 @\u6587\u4EF6\u8DEF\u5F84\uFF09").option("-o, --output <file>", "\u8F93\u51FA\u6587\u4EF6\uFF08\u9ED8\u8BA4\u53E6\u5B58\u4E3A <\u539F\u540D>.<\u76EE\u6807\u8BED\u8A00><\u6269\u5C55\u540D>\uFF09").option("--glossary <file>", "\u672F\u8BED\u8868 JSON \u6587\u4EF6").option("--preset <name>", "\u6587\u4F53\u9884\u8BBE\uFF1Aformal / casual / literal / natural / concise \u6216\u81EA\u5B9A\u4E49\u9884\u8BBE").option("--concurrency <n>", "\u6587\u4EF6\u7FFB\u8BD1\u5E76\u53D1\u6570\uFF0C1\u20138\uFF08\u9ED8\u8BA4 3\uFF09").option("--chunk-chars <n>", "\u957F\u6587\u672C\u5206\u7247\u5B57\u7B26\u9884\u7B97\uFF08\u9ED8\u8BA4 4000\uFF09").option("--resume", "\u4ECE\u8F93\u51FA\u6587\u4EF6\u65C1\u7684\u68C0\u67E5\u70B9\u65AD\u70B9\u7EED\u8DD1").option("--review", "\u7FFB\u8BD1\u5B8C\u6210\u540E\u8FDB\u884C\u53EF\u9009\u4E8C\u6B21\u5BA1\u6821").option("--bilingual", "\u6587\u4EF6\u6A21\u5F0F\u8F93\u51FA\u53CC\u8BED\u5BF9\u7167 Markdown\uFF08\u539F\u6587\u5F15\u7528\u5757 + \u8BD1\u6587\u4EA4\u66FF\uFF09").option("--report <file>", "\u5C06\u8D28\u91CF\u62A5\u544A\u5199\u5165 JSON \u6587\u4EF6").option("--overwrite", "\u660E\u786E\u786E\u8BA4\u8986\u76D6\u5DF2\u5B58\u5728\u7684\u8F93\u51FA\u6587\u4EF6").helpOption("-h, --help", "\u663E\u793A\u5E2E\u52A9").allowExcessArguments(false).exitOverride();
+  program.name("fy").description("\u4F1A\u8BDD\u5F0F AI \u7FFB\u8BD1\u547D\u4EE4\u884C\u5DE5\u5177\uFF08\u652F\u6301\u81EA\u5B9A\u4E49\u4EFB\u610F OpenAI \u517C\u5BB9\u4F9B\u5E94\u5546\uFF09").version(VERSION, "-V, --version", "\u663E\u793A\u7248\u672C\u53F7").argument("[instruction...]", "\u9996\u6761\u6307\u4EE4\u6216\u5F85\u7FFB\u8BD1\u6587\u672C").option("-p, --print", "\u975E\u4EA4\u4E92\u6A21\u5F0F\uFF1A\u8F93\u51FA\u8BD1\u6587\u540E\u9000\u51FA\uFF0C\u9002\u5408\u811A\u672C\u4E0E\u7BA1\u9053").option("--clip", "\u4ECE\u7CFB\u7EDF\u526A\u8D34\u677F\u8BFB\u53D6\u5F85\u7FFB\u8BD1\u6587\u672C\uFF0C\u7FFB\u8BD1\u540E\u8F93\u51FA\u5E76\u5199\u56DE\u526A\u8D34\u677F").option("-t, --to <language>", "\u76EE\u6807\u8BED\u8A00\uFF08\u540D\u79F0\u6216\u4EE3\u7801\uFF0C\u5982 \u65E5\u8BED / ja\uFF09").option("-f, --from <language>", "\u6E90\u8BED\u8A00\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF0C\u53EF\u7528 auto\uFF09").option("-m, --model <id>", "\u6307\u5B9A\u6A21\u578B ID").option("--provider <name>", "\u6A21\u578B\u4F9B\u5E94\u5546\uFF1Anvidia / deepseek / openai / siliconflow / openrouter / lmstudio(hy) / ollama / custom").option("--hy", "\u4E00\u952E\u6865\u63A5\u672C\u5730 LM Studio / HY-MT \u7FFB\u8BD1\u6A21\u578B\uFF08\u81EA\u52A8\u63A2\u6D4B\u7AEF\u53E3\u3001\u62C9\u8D77\u670D\u52A1\u5E76\u52A0\u8F7D\u6A21\u578B\uFF09").option("--base-url <url>", "\u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9 API \u57FA\u5730\u5740\uFF08Base URL\uFF09").option("--api-key <key>", "\u672C\u6B21\u4F7F\u7528\u7684 API Key\uFF08\u4E0D\u843D\u76D8\uFF1B\u5EFA\u8BAE\u4F18\u5148\u901A\u8FC7\u73AF\u5883\u53D8\u91CF\u914D\u7F6E\uFF09").option("--timeout <ms>", "\u5355\u6B21\u8BF7\u6C42\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 120000\uFF09").option("--refresh-models", "\u517C\u5BB9\u9009\u9879\uFF08\u4EA4\u4E92\u542F\u52A8\u9ED8\u8BA4\u5B9E\u65F6\u62C9\u53D6\u5E76\u68C0\u6D4B\u53EF\u8FDE\u901A\u6A21\u578B\uFF09").option("--uninstall", "\u6E05\u7406\u672C\u5730\u6B8B\u7559\u7F13\u5B58\u5E76\u663E\u793A\u5B8C\u6574\u5378\u8F7D\u65B9\u6CD5").option("-i, --input <file>", "\u8F93\u5165\u6587\u4EF6\uFF08\u4E5F\u53EF\u7528 @\u6587\u4EF6\u8DEF\u5F84\uFF09").option("-o, --output <file>", "\u8F93\u51FA\u6587\u4EF6\uFF08\u9ED8\u8BA4\u53E6\u5B58\u4E3A <\u539F\u540D>.<\u76EE\u6807\u8BED\u8A00><\u6269\u5C55\u540D>\uFF09").option("--glossary <file>", "\u672F\u8BED\u8868 JSON \u6587\u4EF6").option("--preset <name>", "\u6587\u4F53\u9884\u8BBE\uFF1Aformal / casual / literal / natural / concise \u6216\u81EA\u5B9A\u4E49\u9884\u8BBE").option("--concurrency <n>", "\u6587\u4EF6\u7FFB\u8BD1\u5E76\u53D1\u6570\uFF0C1\u20138\uFF08\u9ED8\u8BA4 3\uFF09").option("--chunk-chars <n>", "\u957F\u6587\u672C\u5206\u7247\u5B57\u7B26\u9884\u7B97\uFF08\u9ED8\u8BA4 4000\uFF09").option("--resume", "\u4ECE\u8F93\u51FA\u6587\u4EF6\u65C1\u7684\u68C0\u67E5\u70B9\u65AD\u70B9\u7EED\u8DD1").option("--review", "\u7FFB\u8BD1\u5B8C\u6210\u540E\u8FDB\u884C\u53EF\u9009\u4E8C\u6B21\u5BA1\u6821").option("--bilingual", "\u6587\u4EF6\u6A21\u5F0F\u8F93\u51FA\u53CC\u8BED\u5BF9\u7167 Markdown\uFF08\u539F\u6587\u5F15\u7528\u5757 + \u8BD1\u6587\u4EA4\u66FF\uFF09").option("--report <file>", "\u5C06\u8D28\u91CF\u62A5\u544A\u5199\u5165 JSON \u6587\u4EF6").option("--overwrite", "\u660E\u786E\u786E\u8BA4\u8986\u76D6\u5DF2\u5B58\u5728\u7684\u8F93\u51FA\u6587\u4EF6").helpOption("-h, --help", "\u663E\u793A\u5E2E\u52A9").allowExcessArguments(false).exitOverride();
   program.configureOutput({
     writeOut: (text) => io.stdout.write(text),
     writeErr: (text) => io.stderr.write(text)
@@ -4284,7 +4574,11 @@ async function runPrintMode(io, deps, prefs, client, instruction, options) {
   const instructionRemainder = stripFileReferences(instruction);
   const instructionRefs = rawInstructionRefs.length > 0 && (!instructionRemainder || instructionRemainder.startsWith("/")) ? rawInstructionRefs : [];
   const hasExplicitFileInput = Boolean(options.input) || instructionRefs.length > 0;
-  const stdinText = deps.stdin.isTTY || hasExplicitFileInput || Boolean(options.clip) ? "" : await readAll(deps.stdin);
+  const instructionIntent = instruction ? routeIntent(instruction) : null;
+  const hasDirectTextPayload = Boolean(
+    instructionIntent && instructionIntent.kind === "translate" && instructionIntent.text.trim()
+  );
+  const stdinText = deps.stdin.isTTY || hasExplicitFileInput || Boolean(options.clip) || hasDirectTextPayload ? "" : await readAll(deps.stdin);
   const refs = options.input ? [{ raw: options.input, path: options.input }] : [];
   refs.push(...instructionRefs);
   if (refs.length === 0) {
@@ -4430,21 +4724,43 @@ async function main(deps) {
     const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
     const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
     const startupProbeLimit = parseProbeLimit(deps.env.FY_CLI_PROBE_LIMIT);
+    const explicitProvider = options.hy ? "lmstudio" : options.provider;
+    const explicitBaseUrl = Boolean(options.baseUrl?.trim() || deps.env.FY_BASE_URL?.trim() || deps.env.FY_CLI_BASE_URL?.trim());
     let activeProvider = resolveProviderConfig(
       {
-        provider: options.provider,
+        provider: explicitProvider,
         baseUrl: options.baseUrl,
         apiKey: options.apiKey
       },
       deps.env
     );
     if (activeProvider?.apiKey) registerSecret(activeProvider.apiKey);
+    const bridgeProviderIfNeeded = async (provider, preferredModel, silent) => {
+      if (provider.id !== "lmstudio") return { provider, modelId: preferredModel };
+      const bridgeFn = deps.ensureLmStudioImpl ?? ensureLmStudioBridge;
+      const bridge = await bridgeFn({
+        io,
+        baseUrl: provider.baseUrl,
+        explicitBaseUrl,
+        preferredModel,
+        silent,
+        env: deps.env,
+        fetchImpl: deps.fetchImpl
+      });
+      return {
+        provider: { ...provider, baseUrl: bridge.baseUrl },
+        modelId: preferredModel ?? bridge.modelId
+      };
+    };
     if (printMode) {
       if (!activeProvider) {
         throw new FyError("config", "\u672A\u914D\u7F6E API Key \u6216\u6A21\u578B\u4F9B\u5E94\u5546", {
-          hint: "\u9ED8\u8BA4\u63A8\u8350\u5148\u5230 https://build.nvidia.com \u514D\u8D39\u83B7\u53D6\u5BC6\u94A5\u5E76\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF NVIDIA_API_KEY\uFF1B\u4E5F\u53EF\u7528 FY_BASE_URL + FY_API_KEY \u914D\u7F6E\u81EA\u5B9A\u4E49\u4F9B\u5E94\u5546\uFF0C\u6216\u76F4\u63A5\u8FD0\u884C fy \u8FDB\u5165\u4EA4\u4E92\u5F15\u5BFC\u3002"
+          hint: "\u9ED8\u8BA4\u63A8\u8350\u5148\u5230 https://build.nvidia.com \u514D\u8D39\u83B7\u53D6\u5BC6\u94A5\u5E76\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF NVIDIA_API_KEY\uFF1B\u4E5F\u53EF\u7528 --hy \u6865\u63A5\u672C\u5730 HY-MT \u6A21\u578B\uFF0C\u6216\u76F4\u63A5\u8FD0\u884C fy \u8FDB\u5165\u4EA4\u4E92\u5F15\u5BFC\u3002"
         });
       }
+      const bridged = await bridgeProviderIfNeeded(activeProvider, explicitModel, true);
+      activeProvider = bridged.provider;
+      if (!prefs.model && bridged.modelId) prefs.model = bridged.modelId;
       const { client } = createClientsForProvider(activeProvider, io, deps, timeoutMs, probeTimeoutMs);
       return await runPrintMode(io, deps, prefs, client, instruction, options);
     }
@@ -4462,6 +4778,13 @@ async function main(deps) {
         });
       }
       if (activeProvider.apiKey) registerSecret(activeProvider.apiKey);
+    }
+    let resolvedExplicitModel = explicitModel;
+    const bridgedStartup = await bridgeProviderIfNeeded(activeProvider, resolvedExplicitModel, false);
+    activeProvider = bridgedStartup.provider;
+    if (!resolvedExplicitModel && bridgedStartup.modelId) {
+      resolvedExplicitModel = bridgedStartup.modelId;
+      prefs.model = bridgedStartup.modelId;
     }
     let currentProvider = activeProvider;
     let clients = createClientsForProvider(currentProvider, io, deps, timeoutMs, probeTimeoutMs);
@@ -4511,7 +4834,7 @@ async function main(deps) {
         process.removeListener("SIGINT", onProbeSigint);
       }
     };
-    const discovery = await runStartupProbe(explicitModel);
+    const discovery = await runStartupProbe(resolvedExplicitModel);
     if (discovery.reachable.length === 0) {
       if (discovery.authError) {
         throw new FyError("auth", discovery.authError, {
@@ -4519,11 +4842,11 @@ async function main(deps) {
           hint: `API Key \u65E0\u6548\u6216\u5DF2\u8FC7\u671F\u3002\u8BF7\u68C0\u67E5 ${currentProvider.name} \u7684\u5BC6\u94A5\u914D\u7F6E\uFF08${currentProvider.envKey}\uFF09\u3002`
         });
       }
-      if (explicitModel) {
-        const failed = discovery.records[explicitModel];
+      if (resolvedExplicitModel) {
+        const failed = discovery.records[resolvedExplicitModel];
         throw new FyError(
           "model",
-          `\u6307\u5B9A\u6A21\u578B ${explicitModel} \u5F53\u524D\u4E0D\u53EF\u8FDE\u901A${failed?.detail ? `\uFF1A${failed.detail}` : ""}`,
+          `\u6307\u5B9A\u6A21\u578B ${resolvedExplicitModel} \u5F53\u524D\u4E0D\u53EF\u8FDE\u901A${failed?.detail ? `\uFF1A${failed.detail}` : ""}`,
           {
             hint: "\u53BB\u6389 -m / FY_MODEL \u8BA9 fy \u81EA\u52A8\u9009\u7528\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u6216\u66F4\u6362\u5176\u4ED6\u53EF\u8FDE\u901A\u6A21\u578B\u3002"
           }
@@ -4533,19 +4856,19 @@ async function main(deps) {
         hint: "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u3001\u4EE3\u7406\u8BBE\u7F6E\u3001Base URL \u6216 API Key \u6743\u9650\u540E\u91CD\u8BD5\u3002"
       });
     }
-    if (explicitModel) {
-      const matched = discovery.reachable.find((entry) => entry.model.id === explicitModel);
+    if (resolvedExplicitModel) {
+      const matched = discovery.reachable.find((entry) => entry.model.id === resolvedExplicitModel);
       if (!matched) {
-        const failed = discovery.records[explicitModel];
+        const failed = discovery.records[resolvedExplicitModel];
         throw new FyError(
           "model",
-          `\u6307\u5B9A\u6A21\u578B ${explicitModel} \u5F53\u524D\u4E0D\u53EF\u8FDE\u901A${failed?.detail ? `\uFF1A${failed.detail}` : ""}`,
+          `\u6307\u5B9A\u6A21\u578B ${resolvedExplicitModel} \u5F53\u524D\u4E0D\u53EF\u8FDE\u901A${failed?.detail ? `\uFF1A${failed.detail}` : ""}`,
           {
             hint: "\u53BB\u6389 -m \u8BA9 fy \u81EA\u52A8\u9009\u7528\u6700\u5FEB\u7684\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u6216\u66F4\u6362\u5176\u4ED6\u53EF\u8FDE\u901A\u6A21\u578B\u3002"
           }
         );
       }
-      prefs.model = explicitModel;
+      prefs.model = resolvedExplicitModel;
     } else {
       prefs.model = discovery.reachable[0]?.model.id ?? null;
     }
@@ -4578,12 +4901,19 @@ async function main(deps) {
         const prevClients = clients;
         const prevModels = catalog.current();
         const prevRecords = await probes.all();
-        currentProvider = nextProvider;
-        clients = createClientsForProvider(nextProvider, io, deps, timeoutMs, probeTimeoutMs);
+        let bridgedNext = nextProvider;
+        let bridgedModel = null;
         try {
-          const nextDiscovery = await runStartupProbe(null);
+          if (nextProvider.id === "lmstudio") {
+            const bridged = await bridgeProviderIfNeeded(nextProvider, null, false);
+            bridgedNext = bridged.provider;
+            bridgedModel = bridged.modelId;
+          }
+          currentProvider = bridgedNext;
+          clients = createClientsForProvider(bridgedNext, io, deps, timeoutMs, probeTimeoutMs);
+          const nextDiscovery = await runStartupProbe(bridgedModel);
           if (nextDiscovery.reachable.length === 0) {
-            warn(io, `\u672A\u4ECE ${nextProvider.name} \u68C0\u6D4B\u5230\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u5DF2\u4FDD\u6301\u539F\u4F9B\u5E94\u5546\uFF08${prevProvider.name}\uFF09\u3002`);
+            warn(io, `\u672A\u4ECE ${bridgedNext.name} \u68C0\u6D4B\u5230\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u5DF2\u4FDD\u6301\u539F\u4F9B\u5E94\u5546\uFF08${prevProvider.name}\uFF09\u3002`);
             currentProvider = prevProvider;
             clients = prevClients;
             catalog.setModels(prevModels);
@@ -4592,7 +4922,7 @@ async function main(deps) {
           }
           const fastest = nextDiscovery.reachable[0]?.model.id ?? null;
           session.prefs.model = fastest;
-          success(io, `\u5DF2\u5207\u6362\u4F9B\u5E94\u5546\u4E3A ${nextProvider.name}\uFF0C\u5F53\u524D\u6A21\u578B\uFF1A${fastest ?? "\u672A\u9009\u62E9"}`);
+          success(io, `\u5DF2\u5207\u6362\u4F9B\u5E94\u5546\u4E3A ${bridgedNext.name}\uFF0C\u5F53\u524D\u6A21\u578B\uFF1A${fastest ?? "\u672A\u9009\u62E9"}`);
           return true;
         } catch (error) {
           currentProvider = prevProvider;

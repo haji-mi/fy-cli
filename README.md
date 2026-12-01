@@ -148,8 +148,9 @@ source ~/.zshrc
 | `openai` | OpenAI | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 官方接口：<https://platform.openai.com/api-keys> |
 | `siliconflow` | 硅基流动 SiliconFlow | `https://api.siliconflow.cn/v1` | `SILICONFLOW_API_KEY` | 国内直连稳定：<https://cloud.siliconflow.cn> |
 | `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | 聚合全球主流模型：<https://openrouter.ai/keys> |
+| `lmstudio`（别名 `hy`/`lms`） | **LM Studio（本地 HY-MT / GGUF）** | 自动探测（默认 `1234`/`1235`） | 免 Key | 自动拉起本地 LM Studio 并加载 `hy-mt3-1.8b` 等 GGUF 模型，启用腾讯 HY-MT 原生提示词 |
 | `ollama` | Ollama（本地模型） | `http://127.0.0.1:11434/v1` | 免 Key | 本地离线运行：<https://ollama.com> |
-| `custom` | **自定义供应商** | 任意 OpenAI 兼容地址 | `FY_BASE_URL` + `FY_API_KEY` | 接入任意第三方中转 / 自建 vLLM / LM Studio / OneAPI |
+| `custom` | **自定义供应商** | 任意 OpenAI 兼容地址 | `FY_BASE_URL` + `FY_API_KEY` | 接入任意第三方中转 / 自建 vLLM / OneAPI |
 
 #### 自定义 OpenAI 兼容供应商配置方式
 
@@ -170,8 +171,13 @@ source ~/.zshrc
   ```
 - **通过启动参数临时指定**：
   ```bash
+  # 一键桥接本地 LM Studio / HY-MT 翻译模型（自动探测端口、拉起服务并加载 hy-mt 模型，免 Key 离线）：
+  fy --hy
+  fy --hy -p "Hello, how are you?"
+  fy --hy -i paper.md -t zh --bilingual
+
+  # 自定义供应商或本地 Ollama：
   fy --provider custom --base-url https://your-api.example.com/v1 --api-key sk-xxx
-  # 连接本地 Ollama（无需 API Key）：
   fy --provider ollama
   ```
 - **在会话中随时切换供应商**：
@@ -275,7 +281,8 @@ fy -i long.txt -m deepseek-chat --concurrency 3 --chunk-chars 4000 --resume
 
 | 参数 | 说明 |
 | --- | --- |
-| `--provider <name>` | 指定供应商：`nvidia` / `deepseek` / `openai` / `siliconflow` / `openrouter` / `ollama` / `custom` |
+| `--provider <name>` | 指定供应商：`nvidia` / `deepseek` / `openai` / `siliconflow` / `openrouter` / `lmstudio`（别名 `hy`/`lms`） / `ollama` / `custom` |
+| `--hy` | 一键桥接本地 LM Studio / HY-MT 翻译模型（自动探测端口、拉起服务并加载本地翻译模型） |
 | `--base-url <url>` | 指定自定义 OpenAI 兼容 API 基地址 |
 | `--api-key <key>` | 单次传入 API Key（不落盘；注意命令行参数可能留在 Shell 历史，建议优先使用环境变量） |
 | `-m, --model <id>` | 指定模型 ID（也可配 `FY_MODEL` 实现直连秒开） |
