@@ -35,6 +35,9 @@ describe('buildSystemPrompt', () => {
     expect(prompt).toContain('直译');
     expect(prompt).toContain('译文尽量简洁');
     expect(prompt).toContain('保留变量名不翻译');
+    expect(prompt).toContain('6. 自动识别源语言');
+    expect(prompt).toContain('7. 文体要求：');
+    expect(prompt).toContain('8. 用户额外的保留规则');
   });
 
   it('mentions auto detection by default', () => {

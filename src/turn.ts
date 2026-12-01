@@ -243,16 +243,20 @@ export async function executeSlashIntent(
  * - Everything else is translated verbatim with zero heuristic hijacking.
  */
 export async function handleNaturalLanguage(line: string, ctx: TurnContext, signal?: AbortSignal): Promise<void> {
-  const fileRefs = extractFileReferences(line);
+  const trimmed = line.trim();
+  const fileRefs = extractFileReferences(trimmed);
   if (fileRefs.length > 0) {
-    if (!ctx.translateFile) {
-      throw new Error('当前会话未启用文件翻译');
+    const rest = stripFileReferences(trimmed);
+    if (!rest || rest.startsWith('/')) {
+      if (!ctx.translateFile) {
+        throw new Error('当前会话未启用文件翻译');
+      }
+      await ctx.translateFile(fileRefs, rest, signal);
+      return;
     }
-    await ctx.translateFile(fileRefs, stripFileReferences(line), signal);
-    return;
   }
 
-  const text = line.trim();
+  const text = trimmed;
   if (!text) {
     info(ctx.io, '请输入要翻译的文本，或输入 /help 查看用法。');
     return;

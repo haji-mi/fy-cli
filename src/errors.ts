@@ -74,21 +74,28 @@ export function errorCodeForStatus(status: number): ErrorCode {
   return 'api';
 }
 
-export function hintForStatus(status: number): string | undefined {
+export interface StatusHintContext {
+  providerName?: string;
+  envKey?: string;
+}
+
+export function hintForStatus(status: number, context: StatusHintContext = {}): string | undefined {
+  const provider = context.providerName?.trim() || 'NVIDIA';
+  const envKey = context.envKey?.trim() || 'NVIDIA_API_KEY';
   switch (status) {
     case 400:
     case 422:
       return '请求被接口拒绝，可能是模型不支持该参数或输入过长；可用 /model 换一个模型。';
     case 401:
-      return 'API Key 无效或已过期。请重新设置环境变量 NVIDIA_API_KEY。';
+      return `API Key 无效或已过期。请检查并重新设置环境变量 ${envKey}，或用 /provider 切换供应商。`;
     case 403:
-      return '当前账号无权调用该模型。请在 NVIDIA Build 确认权限，或用 /model 换模型。';
+      return `当前账号无权调用该模型。请在 ${provider} 确认权限，或用 /model 换模型。`;
     case 404:
       return '模型不存在或已下线。请运行 /model 重新选择。';
     case 429:
       return '触发限流。稍后重试，或减少并发/更换模型。';
     default:
-      if (status >= 500) return 'NVIDIA 服务端异常，已自动重试；稍后再试或更换模型。';
+      if (status >= 500) return `${provider} 服务端异常，已自动重试；稍后再试或更换模型。`;
       return undefined;
   }
 }

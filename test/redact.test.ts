@@ -6,6 +6,11 @@ describe('redact', () => {
     expect(redact('failed with nvapi-abc123DEF456_-x')).toBe('failed with nvapi-***');
   });
 
+  it('masks generic sk- API key patterns from OpenAI/DeepSeek/OpenRouter', () => {
+    expect(redact('error with sk-proj_abc123DEF456xyz')).toBe('error with sk-***');
+    expect(redact('failed sk-or-v1-1234567890abcdef')).toBe('failed sk-***');
+  });
+
   it('masks explicit secrets anywhere in the text', () => {
     const secret = 'super-secret-value';
     expect(redact(`key=${secret} and again ${secret}`, [secret])).toBe('key=*** and again ***');

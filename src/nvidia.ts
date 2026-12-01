@@ -51,6 +51,7 @@ export interface NvidiaClientOptions {
   apiKey: string;
   baseUrl?: string;
   providerName?: string;
+  envKey?: string;
   allowEmptyKey?: boolean;
   fetchImpl?: FetchLike;
   timeoutMs?: number;
@@ -117,6 +118,7 @@ export class NvidiaClient {
   private readonly apiKey: string;
   private readonly baseUrl: string;
   private readonly providerName: string;
+  private readonly envKey: string;
   private readonly fetchImpl: FetchLike;
   private readonly timeoutMs: number;
   private readonly retry: RetryPolicy;
@@ -134,6 +136,8 @@ export class NvidiaClient {
     this.apiKey = trimmedKey;
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.providerName = options.providerName?.trim() || 'API';
+    this.envKey =
+      options.envKey?.trim() || (this.baseUrl === DEFAULT_BASE_URL ? 'NVIDIA_API_KEY' : 'FY_API_KEY');
     this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.retry = { ...DEFAULT_RETRY_POLICY, ...options.retry };
@@ -212,7 +216,7 @@ export class NvidiaClient {
           const detail = truncate(redact(rawBody, secrets));
           throw new FyError(code, `${this.providerName} 接口返回 ${response.status}${detail ? `：${detail}` : ''}`, {
             status: response.status,
-            hint: hintForStatus(response.status),
+            hint: hintForStatus(response.status, { providerName: this.providerName, envKey: this.envKey }),
             retryable: response.status === 429 || response.status >= 500,
           });
         }

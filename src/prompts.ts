@@ -30,18 +30,21 @@ export function buildSystemPrompt(prefs: Preferences): string {
     '5. 仅在明确属于技术标记时才原样保留：数字、日期、单位、URL、邮箱、文件路径、代码、变量名、函数名、占位符（如 {name}、{{token}}、%s、$1）、Markdown 标记和 HTML 标签。若输入中出现 FYPROTECT 开头、以 Y 结尾的保护标记，必须逐字原样保留，不得翻译或改写。',
     `6. ${source}。`,
   ];
+  let nextRule = 7;
   const style = styleInstructions(prefs.style);
   if (style.length > 0) {
-    rules.push('6. 文体要求：');
+    rules.push(`${nextRule}. 文体要求：`);
+    nextRule += 1;
     for (const line of style) rules.push(`   - ${line}`);
   }
   if (prefs.preserve.length > 0) {
-    rules.push('7. 用户额外的保留规则（优先级最高）：');
+    rules.push(`${nextRule}. 用户额外的保留规则（优先级最高）：`);
+    nextRule += 1;
     for (const rule of prefs.preserve) rules.push(`   - ${rule}`);
   }
   const glossaryEntries = Object.entries(prefs.glossary ?? {});
   if (glossaryEntries.length > 0) {
-    rules.push('8. 术语表：遇到左侧术语时，必须统一翻译为右侧术语：');
+    rules.push(`${nextRule}. 术语表：遇到左侧术语时，必须统一翻译为右侧术语：`);
     for (const [source, target] of glossaryEntries.slice(0, 200)) rules.push(`   - ${source} => ${target}`);
   }
   return rules.join('\n');

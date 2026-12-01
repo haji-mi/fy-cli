@@ -20,4 +20,17 @@ describe('file references', () => {
   it('removes trailing sentence punctuation from paths', () => {
     expect(extractFileReferences('请看@doc.md。')).toEqual([{ raw: '@doc.md。', path: 'doc.md' }]);
   });
+
+  it('ignores social mentions, decorators, scoped npm packages and version tags', () => {
+    expect(extractFileReferences('Hello @alice and @bob_123')).toEqual([]);
+    expect(extractFileReferences('npm install -g @haji-mi/fy-ai-cli @types/node')).toEqual([]);
+    expect(extractFileReferences('@Component @Injectable() @staticmethod')).toEqual([]);
+    expect(extractFileReferences('Release @v1.2 is live')).toEqual([]);
+    expect(stripFileReferences('Hello @alice')).toBe('Hello @alice');
+  });
+
+  it('still recognizes explicit relative or absolute paths without extension', () => {
+    expect(extractFileReferences('@./Makefile')).toEqual([{ raw: '@./Makefile', path: './Makefile' }]);
+    expect(extractFileReferences('@/tmp/LICENSE')).toEqual([{ raw: '@/tmp/LICENSE', path: '/tmp/LICENSE' }]);
+  });
 });

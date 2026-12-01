@@ -135,6 +135,17 @@ describe('REPL basics', () => {
     await h.done;
   });
 
+  it('translates prose containing @mentions, decorators or @user.name without hijacking as file mode', async () => {
+    const { calls, fetchImpl } = bodies();
+    const translateFile = vi.fn(async (_refs: FileReference[], _instruction: string) => {});
+    const h = harness(fetchImpl, {}, translateFile);
+    h.input.write('Thanks @alice and @john.doe for installing @haji-mi/fy-ai-cli!\n');
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(translateFile).not.toHaveBeenCalled();
+    h.input.write('/exit\n');
+    await h.done;
+  });
+
   it('exits on EOF', async () => {
     const { fetchImpl } = bodies();
     const h = harness(fetchImpl);

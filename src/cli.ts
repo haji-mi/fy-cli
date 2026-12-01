@@ -255,6 +255,7 @@ function createClientsForProvider(
     apiKey: provider.apiKey,
     baseUrl: provider.baseUrl,
     providerName: provider.name,
+    envKey: provider.envKey,
     allowEmptyKey,
     fetchImpl: deps.fetchImpl,
     timeoutMs,
@@ -264,6 +265,7 @@ function createClientsForProvider(
     apiKey: provider.apiKey,
     baseUrl: provider.baseUrl,
     providerName: provider.name,
+    envKey: provider.envKey,
     allowEmptyKey,
     fetchImpl: deps.fetchImpl,
     timeoutMs: probeTimeoutMs,
@@ -316,12 +318,23 @@ async function runPrintMode(
   instruction: string,
   options: CliOptions,
 ): Promise<number> {
-  const instructionRefs = extractFileReferences(instruction);
+  const rawInstructionRefs = extractFileReferences(instruction);
+  const instructionRemainder = stripFileReferences(instruction);
+  const instructionRefs =
+    rawInstructionRefs.length > 0 && (!instructionRemainder || instructionRemainder.startsWith('/'))
+      ? rawInstructionRefs
+      : [];
   const hasExplicitFileInput = Boolean(options.input) || instructionRefs.length > 0;
   const stdinText = deps.stdin.isTTY || hasExplicitFileInput ? '' : await readAll(deps.stdin);
   const refs: FileReference[] = options.input ? [{ raw: options.input, path: options.input }] : [];
   refs.push(...instructionRefs);
-  if (refs.length === 0) refs.push(...extractFileReferences(stdinText));
+  if (refs.length === 0) {
+    const rawStdinRefs = extractFileReferences(stdinText);
+    const stdinRemainder = stripFileReferences(stdinText);
+    if (rawStdinRefs.length > 0 && (!stdinRemainder || stdinRemainder.startsWith('/'))) {
+      refs.push(...rawStdinRefs);
+    }
+  }
   const uniqueRefs = [...new Map(refs.map((ref) => [ref.path, ref])).values()];
 
   if (uniqueRefs.length > 0) {

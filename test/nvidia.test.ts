@@ -77,6 +77,26 @@ describe('NvidiaClient · HTTP contract', () => {
     expect(calls).toBe(1);
   });
 
+  it('tailors 401/403/5xx hints to custom provider name and envKey', async () => {
+    const { client: c401 } = client(async () => jsonResponse({ error: 'bad key' }, 401), {
+      providerName: 'DeepSeek',
+      envKey: 'DEEPSEEK_API_KEY',
+      baseUrl: 'https://api.deepseek.com/v1',
+    });
+    const err401 = await expectFyError(c401.chat({ model: 'deepseek-chat', messages: [] }));
+    expect(err401.hint).toContain('DEEPSEEK_API_KEY');
+    expect(err401.hint).not.toContain('NVIDIA_API_KEY');
+
+    const { client: c500 } = client(async () => jsonResponse({}, 502), {
+      providerName: 'DeepSeek',
+      envKey: 'DEEPSEEK_API_KEY',
+      retry: { maxRetries: 0 },
+    });
+    const err500 = await expectFyError(c500.chat({ model: 'deepseek-chat', messages: [] }));
+    expect(err500.hint).toContain('DeepSeek');
+    expect(err500.hint).not.toContain('NVIDIA');
+  });
+
   it('maps 403 / 404 to forbidden / not_found', async () => {
     const { client: forbidden } = client(async () => jsonResponse({}, 403));
     expect((await expectFyError(forbidden.chat({ model: 'm', messages: [] }))).code).toBe('forbidden');
