@@ -31,6 +31,15 @@ describe('protectContent', () => {
     expect(missing.length).toBe(2);
   });
 
+  it('scopes missingTokens checks to tokens present in a specific chunk', () => {
+    const source = 'Chunk1 https://a.example.com\n\nChunk2 `code()`';
+    const protectedContent = protectContent(source);
+    const [chunk1, chunk2] = protectedContent.text.split('\n\n') as [string, string];
+    expect(protectedContent.missingTokens(`译:${chunk1}`, chunk1)).toEqual([]);
+    expect(protectedContent.missingTokens(`译:${chunk2}`, chunk2)).toEqual([]);
+    expect(protectedContent.missingTokens('译:dropped', chunk1)).toEqual(['https://a.example.com']);
+  });
+
   it('avoids token collisions with user content', () => {
     const source = 'FYPROTECTABCX0Y and https://example.com';
     const protectedContent = protectContent(source);

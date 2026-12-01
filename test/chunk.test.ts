@@ -38,4 +38,18 @@ describe('chunkText', () => {
     expect(chunks.every((chunk) => chunk.length <= 200)).toBe(true);
     expect(DEFAULT_CHUNK_CHARS).toBe(4000);
   });
+
+  it('splits CJK sentences without spaces and never slices FYPROTECT tokens', () => {
+    const cjkSource = '今天天气很好。'.repeat(50);
+    const cjkChunks = chunkText(cjkSource, { maxChars: 200 });
+    expect(cjkChunks.length).toBeGreaterThan(1);
+    expect(cjkChunks.join('')).toBe(cjkSource);
+    expect(cjkChunks.every((chunk) => chunk.endsWith('。'))).toBe(true);
+
+    const token = 'FYPROTECT1A2B3CX0Y';
+    const tokenSource = `${'x'.repeat(195)}${token}${'y'.repeat(195)}`;
+    const tokenChunks = chunkText(tokenSource, { maxChars: 200 });
+    expect(tokenChunks.join('')).toBe(tokenSource);
+    expect(tokenChunks.some((chunk) => chunk.includes(token))).toBe(true);
+  });
 });

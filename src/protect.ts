@@ -2,7 +2,7 @@ export interface ProtectedContent {
   text: string;
   spans: string[];
   restore: (translated: string) => string;
-  missingTokens: (translated: string) => string[];
+  missingTokens: (translated: string, expectedSource?: string) => string[];
 }
 
 const PROTECTED_PATTERN =
@@ -38,10 +38,12 @@ export function protectContent(input: string): ProtectedContent {
     return out;
   };
 
-  const missingTokens = (translated: string): string[] => {
+  const missingTokens = (translated: string, expectedSource?: string): string[] => {
     const missing: string[] = [];
     for (let i = 0; i < tokens.length; i += 1) {
-      if (!translated.includes(tokens[i] as string)) missing.push(spans[i] as string);
+      const token = tokens[i] as string;
+      if (expectedSource !== undefined && !expectedSource.includes(token)) continue;
+      if (!translated.includes(token)) missing.push(spans[i] as string);
     }
     return missing;
   };

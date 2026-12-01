@@ -240,7 +240,7 @@ export async function translateFile(options: FileTranslateOptions): Promise<File
         for (let attempt = 0; attempt < 2; attempt += 1) {
           try {
             outcome = await options.service.translate(chunk, options.prefs, controller.signal);
-            const missing = protectedContent.missingTokens(outcome.text);
+            const missing = protectedContent.missingTokens(outcome.text, chunk);
             if (missing.length > 0) {
               throw new FyError('model', `分片 ${index + 1} 丢失受保护内容：${missing[0]}`, {
                 hint: '可降低并发后重试，或换用更遵循格式的模型。',
@@ -279,11 +279,37 @@ export async function translateFile(options: FileTranslateOptions): Promise<File
     let output = translations.map((item) => item as string).join('');
     let reviewed = false;
     if (options.review ?? options.prefs.review ?? false) {
-      info(options.io, '正在进行二次审校…');
-      const review = await options.service.review(source, output, options.prefs, controller.signal);
-      output = review.text;
-      reviewed = true;
-      for (const warning of review.warnings) warn(options.io, warning);
+      if (chunks.length <= 1) {
+        info(options.io, '正在进行二次审校…');
+        const review = await options.service.review(source, output, options.prefs, controller.signal);
+        output = review.text;
+        reviewed = true;
+        for (const warning of review.warnings) warn(options.io, warning);
+      } else {
+        info(options.io, `正在进行分片二次审校（共 ${chunks.length} 个分片）…`);
+        const reviewedChunks = await mapLimit(
+          chunks,
+          concurrency,
+          async (chunk, index) => {
+            const sourceChunk = protectedContent.restore(chunk);
+            const translatedChunk = translations[index] as string;
+            const review = await options.service.review(sourceChunk, translatedChunk, options.prefs, controller.signal);
+            for (const warning of review.warnings) warn(options.io, `分片 ${index + 1} 审校：${warning}`);
+            // Ensure review did not accidentally drop any protected spans belonging to this chunk.
+            const expectedSpans = protectedContent
+              .missingTokens('', chunk);
+            const lostSpan = expectedSpans.find((span) => !review.text.includes(span));
+            if (lostSpan) {
+              warn(options.io, `分片 ${index + 1} 审校丢失受保护内容（${lostSpan.slice(0, 32)}），已保留初译结果`);
+              return translatedChunk;
+            }
+            return review.text;
+          },
+          controller.signal,
+        );
+        output = reviewedChunks.join('');
+        reviewed = true;
+      }
     }
 
     const report = buildQualityReport({

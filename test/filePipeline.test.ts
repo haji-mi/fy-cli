@@ -253,4 +253,77 @@ describe('translateFile', () => {
     const chunks = chunkText(protectContent(source).text, { maxChars: 400 });
     expect(chunks.join('')).toBe(source);
   });
+
+  it('handles multi-chunk files with protected content spread across chunks', async () => {
+    const tmp = await makeTmpDir();
+    try {
+      const source = [
+        `First section ${'a'.repeat(180)} see https://a.example.com and \`foo()\`.`,
+        `Second section ${'b'.repeat(180)} with {{token}} and:\n\`\`\`ts\nconst x = 1;\n\`\`\``,
+        `Third section ${'c'.repeat(180)} with <span>ok</span>.`,
+      ].join('\n\n');
+      const inputPath = await makeInput(tmp.dir, source, 'multi.md');
+      const { service } = makeService();
+      const { io } = makeIo();
+      const result = await translateFile({
+        inputPath,
+        prefs: { ...DEFAULT_PREFERENCES, model: 'test/model' },
+        service,
+        io,
+        concurrency: 2,
+        chunkChars: 220,
+      });
+      const output = await readFile(result.outputPath, 'utf8');
+      expect(result.report.chunks).toBeGreaterThan(1);
+      expect(output).toContain('https://a.example.com');
+      expect(output).toContain('`foo()`');
+      expect(output).toContain('{{token}}');
+      expect(output).toContain('```ts\nconst x = 1;\n```');
+      expect(output).toContain('<span>ok</span>');
+      expect(result.report.checks.protectedContent.missing).toEqual([]);
+    } finally {
+      await tmp.cleanup();
+    }
+  });
+
+  it('reviews multi-chunk files chunk-by-chunk and preserves protected spans if review drops them', async () => {
+    const tmp = await makeTmpDir();
+    try {
+      const source = [
+        `First ${'a'.repeat(180)} https://a.example.com`,
+        `Second ${'b'.repeat(180)} \`bar()\``,
+      ].join('\n\n');
+      const inputPath = await makeInput(tmp.dir, source, 'review-multi.md');
+      const translate = vi.fn(async (text: string) => ({ text: `译:${text}`, warnings: [], finishReason: 'stop' }));
+      const review = vi.fn(async (src: string, translated: string) => {
+        // Simulate review accidentally dropping URL in chunk 1, while succeeding in chunk 2
+        if (src.includes('https://a.example.com')) {
+          return { text: '审校丢失链接', warnings: [], finishReason: 'stop' };
+        }
+        return { text: `审校:${translated}`, warnings: [], finishReason: 'stop' };
+      });
+      const service = { translate, review } as unknown as TranslationService;
+      const { io, stderr } = makeIo();
+      const result = await translateFile({
+        inputPath,
+        prefs: { ...DEFAULT_PREFERENCES, model: 'test/model' },
+        service,
+        io,
+        concurrency: 2,
+        chunkChars: 220,
+        review: true,
+      });
+      const output = await readFile(result.outputPath, 'utf8');
+      expect(result.report.chunks).toBe(2);
+      expect(review).toHaveBeenCalledTimes(2);
+      expect(result.report.reviewed).toBe(true);
+      // Chunk 1 fell back to initial translation keeping URL; Chunk 2 kept reviewed text with inline code
+      expect(output).toContain('https://a.example.com');
+      expect(output).toContain('审校:');
+      expect(output).toContain('`bar()`');
+      expect(stderr.text()).toContain('审校丢失受保护内容');
+    } finally {
+      await tmp.cleanup();
+    }
+  });
 });
