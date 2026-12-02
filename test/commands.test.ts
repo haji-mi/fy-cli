@@ -258,7 +258,7 @@ describe('/to, /lang and /swap', () => {
     await handleSlashCommand('/provider deepseek', ctx);
     await handleSlashCommand('/model qwen', ctx);
 
-    expect(switchProvider).toHaveBeenNthCalledWith(1, 'lmstudio');
+    expect(switchProvider).toHaveBeenNthCalledWith(1, 'local');
     expect(switchProvider).toHaveBeenNthCalledWith(2, 'nvidia');
     expect(switchProvider).toHaveBeenNthCalledWith(3, 'deepseek');
     expect(selectModel).toHaveBeenCalledWith({ query: 'qwen' });

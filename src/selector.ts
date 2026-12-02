@@ -12,7 +12,7 @@ import {
 } from './models.js';
 import type { ModelClient, ModelInfo } from './nvidia.js';
 import type { Preferences } from './config.js';
-import type { ReadyProviderCandidate } from './providers.js';
+import { isLocalProviderId, type ReadyProviderCandidate } from './providers.js';
 import { dim, info, paint, success, warn, type IO } from './ui.js';
 
 export interface SelectorDeps {
@@ -149,13 +149,14 @@ export async function selectModel(deps: SelectorDeps, options: SelectOptions = {
   const query = options.query?.trim() ?? '';
   const quickTargets = deps.getQuickSwitchTargets?.() ?? [];
 
-  // Direct cross-source shorthand like `/model hy` or `/model nvidia`.
+  // Direct cross-source shorthand like `/model local`, `/model hy`, `/model llama`, or `/model nvidia`.
   if (query && deps.onSwitchProvider) {
     const qLower = query.toLowerCase();
+    const localAliases = new Set(['hy', 'hymt', 'hy-mt', 'lms', 'local', '本地', 'llama', 'llama.cpp', 'llamacpp']);
     const matchedTarget = quickTargets.find(
       (item) =>
         item.provider.id === qLower ||
-        (item.provider.id === 'lmstudio' && ['hy', 'hymt', 'hy-mt', 'lms', 'local', '本地'].includes(qLower)) ||
+        (isLocalProviderId(item.provider.id) && localAliases.has(qLower)) ||
         item.badge.toLowerCase().includes(qLower),
     );
     if (matchedTarget && !deps.catalog.current().some((m) => m.id.toLowerCase().includes(qLower))) {

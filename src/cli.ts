@@ -15,10 +15,13 @@ import { loadGlossary, mergeGlossary } from './glossary.js';
 import { mergeStyle, routeIntent } from './intent.js';
 import { findLanguage, formatDirectionDescription, languageLabel } from './languages.js';
 import {
-  ensureLmStudioBridge,
-  findLmsExecutable,
+  detectInstalledLocalRuntimes,
+  discoverRunningLocalServers,
+  ensureLocalBridge,
+  type DiscoveredLocalServer,
   type LmStudioBridgeOptions,
   type LmStudioBridgeResult,
+  type LocalBridgeOptions,
 } from './localBridge.js';
 import {
   DEFAULT_PROBE_CONCURRENCY,
@@ -31,6 +34,7 @@ import {
 import { NvidiaClient, type FetchLike, type ModelClient } from './nvidia.js';
 import {
   discoverReadyProviders,
+  isLocalProviderId,
   promptProviderConfig,
   promptQuickLaunch,
   resolveProviderConfig,
@@ -74,17 +78,21 @@ export interface CliDeps {
     options?: { env?: NodeJS.ProcessEnv; sessionKeys?: Readonly<Record<string, string>> },
   ) => Promise<ResolvedProvider | null>;
   detectLocalLmsImpl?: () => boolean;
+  detectLocalServersImpl?: () => Promise<DiscoveredLocalServer[]>;
   chooseTargetLanguage?: (current: string) => Promise<string>;
   probeConcurrency?: number;
   probeTimeoutMs?: number;
   readClipboardImpl?: () => Promise<string>;
   writeClipboardImpl?: (text: string) => Promise<void>;
   ensureLmStudioImpl?: (options: LmStudioBridgeOptions) => Promise<LmStudioBridgeResult>;
+  ensureLocalBridgeImpl?: (options: LocalBridgeOptions) => Promise<LmStudioBridgeResult>;
 }
 
 interface CliOptions {
   print?: boolean;
   clip?: boolean;
+  local?: boolean;
+  gguf?: string;
   hy?: boolean;
   to?: string;
   from?: string;
@@ -180,8 +188,10 @@ function buildProgram(io: IO): Command {
     .option('-t, --to <language>', '目标语言（名称或代码，如 日语 / ja）')
     .option('-f, --from <language>', '源语言（默认自动识别，可用 auto）')
     .option('-m, --model <id>', '指定模型 ID')
-    .option('--provider <name>', '模型供应商：nvidia / deepseek / openai / siliconflow / openrouter / lmstudio(hy) / ollama / custom')
-    .option('--hy', '一键桥接本地 LM Studio / HY-MT 翻译模型（自动探测端口、拉起服务并加载模型）')
+    .option('--provider <name>', '模型供应商：nvidia / deepseek / openai / siliconflow / openrouter / local / llamacpp / lmstudio / ollama / vllm / sglang / custom')
+    .option('--local', '一键自动适配本机推理内核（LM Studio / llama.cpp / Ollama / vLLM / SGLang 等）')
+    .option('--gguf <file>', '直接通过 llama.cpp（llama-server）托管加载指定本地 GGUF 模型文件')
+    .option('--hy', '一键桥接本地 HY-MT 翻译模型（自动适配 LM Studio / llama.cpp / Ollama 等本地内核）')
     .option('--base-url <url>', '自定义 OpenAI 兼容 API 基地址（Base URL）')
     .option('--api-key <key>', '本次使用的 API Key（不落盘；建议优先通过环境变量配置）')
     .option('--timeout <ms>', '单次请求超时毫秒数（默认 120000）')
@@ -506,6 +516,18 @@ export async function main(deps: CliDeps): Promise<number> {
     return 0;
   }
 
+  let activeCleanup: (() => Promise<void>) | null = null;
+  const releaseActiveCleanup = async (): Promise<void> => {
+    if (!activeCleanup) return;
+    const fn = activeCleanup;
+    activeCleanup = null;
+    await fn().catch(() => {});
+  };
+  const onTermSignal = (): void => {
+    void releaseActiveCleanup();
+  };
+  process.once('SIGTERM', onTermSignal);
+
   try {
     const prefs = createFreshPreferences();
     const targetOption = options.to?.trim() || deps.env.FY_TO?.trim() || undefined;
@@ -533,7 +555,12 @@ export async function main(deps: CliDeps): Promise<number> {
     const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
     const startupProbeLimit = parseProbeLimit(deps.env.FY_CLI_PROBE_LIMIT);
 
-    const explicitProvider = options.hy ? 'lmstudio' : options.provider;
+    const ggufOption = options.gguf?.trim() || deps.env.FY_GGUF_PATH?.trim() || undefined;
+    const explicitProvider = options.gguf
+      ? 'llamacpp'
+      : options.local || options.hy
+        ? 'local'
+        : options.provider;
     const explicitBaseUrl = Boolean(options.baseUrl?.trim() || deps.env.FY_BASE_URL?.trim() || deps.env.FY_CLI_BASE_URL?.trim());
     let activeProvider = resolveProviderConfig(
       {
@@ -549,32 +576,97 @@ export async function main(deps: CliDeps): Promise<number> {
       provider: ResolvedProvider,
       preferredModel: string | null,
       silent: boolean,
-    ): Promise<{ provider: ResolvedProvider; modelId: string | null }> => {
-      if (provider.id !== 'lmstudio') return { provider, modelId: preferredModel };
-      const bridgeFn = deps.ensureLmStudioImpl ?? ensureLmStudioBridge;
-      const bridge = await bridgeFn({
-        io,
-        baseUrl: provider.baseUrl,
-        explicitBaseUrl,
-        preferredModel,
-        silent,
-        env: deps.env,
-        fetchImpl: deps.fetchImpl,
-      });
+      bridgeOpts: { skipDirectPreflight?: boolean; ggufPath?: string | null; preferHyMt?: boolean } = {},
+    ): Promise<{ provider: ResolvedProvider; modelId: string | null; cleanup?: () => Promise<void> }> => {
+      if (!isLocalProviderId(provider.id)) return { provider, modelId: preferredModel };
+
+      const ggufPath =
+        bridgeOpts.ggufPath !== undefined
+          ? bridgeOpts.ggufPath
+          : provider.id === 'llamacpp' || provider.id === 'local'
+            ? ggufOption
+            : undefined;
+
+      if (
+        bridgeOpts.skipDirectPreflight &&
+        !ggufPath &&
+        provider.id !== 'local' &&
+        provider.id !== 'lmstudio' &&
+        preferredModel &&
+        !deps.ensureLocalBridgeImpl
+      ) {
+        return { provider, modelId: preferredModel };
+      }
+
+      let bridge: LmStudioBridgeResult;
+      if (deps.ensureLocalBridgeImpl) {
+        bridge = await deps.ensureLocalBridgeImpl({
+          io,
+          kernel: provider.id,
+          baseUrl: provider.baseUrl,
+          explicitBaseUrl,
+          preferredModel,
+          ggufPath,
+          preferHyMt: bridgeOpts.preferHyMt ?? true,
+          silent,
+          env: deps.env,
+          fetchImpl: deps.fetchImpl,
+        });
+      } else if (deps.ensureLmStudioImpl && (provider.id === 'lmstudio' || provider.id === 'local')) {
+        bridge = await deps.ensureLmStudioImpl({
+          io,
+          baseUrl: provider.baseUrl,
+          explicitBaseUrl,
+          preferredModel,
+          silent,
+          env: deps.env,
+          fetchImpl: deps.fetchImpl,
+        });
+      } else {
+        bridge = await ensureLocalBridge({
+          io,
+          kernel: provider.id,
+          baseUrl: provider.baseUrl,
+          explicitBaseUrl,
+          preferredModel,
+          ggufPath,
+          preferHyMt: bridgeOpts.preferHyMt ?? true,
+          silent,
+          env: deps.env,
+          fetchImpl: deps.fetchImpl,
+        });
+      }
+
+      const nextName =
+        bridge.kernelLabel && provider.id === 'local'
+          ? `本地推理（${bridge.kernelLabel}）`
+          : bridge.kernelLabel && !provider.name.includes(bridge.kernelLabel)
+            ? `${provider.name} · ${bridge.kernelLabel}`
+            : provider.name;
+
       return {
-        provider: { ...provider, baseUrl: bridge.baseUrl },
+        provider: {
+          ...provider,
+          name: nextName,
+          baseUrl: bridge.baseUrl,
+        },
         modelId: preferredModel ?? bridge.modelId,
+        cleanup: bridge.cleanup,
       };
     };
 
     if (printMode) {
       if (!activeProvider) {
         throw new FyError('config', '未配置 API Key 或模型供应商', {
-          hint: '默认推荐先到 https://build.nvidia.com 免费获取密钥并设置环境变量 NVIDIA_API_KEY；也可用 --hy 桥接本地 HY-MT 模型，或直接运行 fy 进入交互引导。',
+          hint: '默认推荐先到 https://build.nvidia.com 免费获取密钥并设置环境变量 NVIDIA_API_KEY；也可用 --local / --hy / --gguf 桥接本地模型，或直接运行 fy 进入交互引导。',
         });
       }
-      const bridged = await bridgeProviderIfNeeded(activeProvider, explicitModel, true);
+      const bridged = await bridgeProviderIfNeeded(activeProvider, explicitModel, true, {
+        skipDirectPreflight: true,
+        preferHyMt: Boolean(options.hy) || !explicitModel,
+      });
       activeProvider = bridged.provider;
+      activeCleanup = bridged.cleanup ?? null;
       if (!prefs.model && bridged.modelId) prefs.model = bridged.modelId;
       const { client } = createClientsForProvider(activeProvider, io, deps, timeoutMs, probeTimeoutMs);
       return await runPrintMode(io, deps, prefs, client, instruction, options);
@@ -600,11 +692,32 @@ export async function main(deps: CliDeps): Promise<number> {
     };
     rememberProviderKey(activeProvider);
 
-    const hasLocalLmStudio = deps.detectLocalLmsImpl
-      ? deps.detectLocalLmsImpl()
-      : !deps.fetchImpl && Boolean(findLmsExecutable(deps.env));
+    let runningLocalServers: DiscoveredLocalServer[] = [];
+    const installedLocalLabels: string[] = [];
+    let hasLocalRuntime = false;
+
+    if (deps.detectLocalServersImpl) {
+      runningLocalServers = await deps.detectLocalServersImpl();
+      if (runningLocalServers.length > 0) hasLocalRuntime = true;
+    }
+    if (deps.detectLocalLmsImpl) {
+      if (deps.detectLocalLmsImpl()) {
+        hasLocalRuntime = true;
+        installedLocalLabels.push('LM Studio');
+      }
+    } else if (!deps.fetchImpl && !deps.detectLocalServersImpl) {
+      runningLocalServers = await discoverRunningLocalServers({ env: deps.env, timeoutMs: 450 });
+      const runtimes = detectInstalledLocalRuntimes(deps.env);
+      if (runtimes.lmstudio) installedLocalLabels.push('LM Studio');
+      if (runtimes.llamacpp) installedLocalLabels.push('llama.cpp');
+      if (runtimes.ollama) installedLocalLabels.push('Ollama');
+      hasLocalRuntime = installedLocalLabels.length > 0 || runningLocalServers.length > 0;
+    }
+
     const hasExplicitProviderSelection = Boolean(
-      options.hy ||
+      options.local ||
+        options.gguf ||
+        options.hy ||
         options.provider ||
         options.baseUrl ||
         options.apiKey ||
@@ -616,14 +729,16 @@ export async function main(deps: CliDeps): Promise<number> {
 
     if (!hasExplicitProviderSelection) {
       const readyCandidates = discoverReadyProviders(deps.env, {
-        hasLocalLmStudio,
+        runningLocalServers,
+        installedLocalLabels,
+        hasLocalRuntime,
         sessionKeys,
       });
       if (readyCandidates.length >= 2 || (readyCandidates.length === 1 && !activeProvider)) {
         activeProvider = await promptQuickLaunchFn(io, readyCandidates, { env: deps.env, sessionKeys });
         if (!activeProvider) {
           throw new FyError('config', '未完成供应商配置', {
-            hint: '重新运行 fy 选择翻译引擎，或直接用 fy --hy 启动本地 HY-MT。',
+            hint: '重新运行 fy 选择翻译引擎，或直接用 fy --local / fy --hy / fy --gguf 启动本地模型。',
           });
         }
         rememberProviderKey(activeProvider);
@@ -641,8 +756,11 @@ export async function main(deps: CliDeps): Promise<number> {
     }
 
     let resolvedExplicitModel = explicitModel;
-    const bridgedStartup = await bridgeProviderIfNeeded(activeProvider, resolvedExplicitModel, false);
+    const bridgedStartup = await bridgeProviderIfNeeded(activeProvider, resolvedExplicitModel, false, {
+      preferHyMt: Boolean(options.hy) || !resolvedExplicitModel,
+    });
     activeProvider = bridgedStartup.provider;
+    activeCleanup = bridgedStartup.cleanup ?? null;
     if (!resolvedExplicitModel && bridgedStartup.modelId) {
       resolvedExplicitModel = bridgedStartup.modelId;
       prefs.model = bridgedStartup.modelId;
@@ -780,16 +898,22 @@ export async function main(deps: CliDeps): Promise<number> {
 
       let bridgedNext = nextProvider;
       let bridgedModel: string | null = null;
+      let pendingCleanup: (() => Promise<void>) | null = null;
       try {
-        if (nextProvider.id === 'lmstudio') {
-          const bridged = await bridgeProviderIfNeeded(nextProvider, null, false);
+        if (isLocalProviderId(nextProvider.id)) {
+          const bridged = await bridgeProviderIfNeeded(nextProvider, null, false, {
+            ggufPath: null,
+            preferHyMt: true,
+          });
           bridgedNext = bridged.provider;
           bridgedModel = bridged.modelId;
+          pendingCleanup = bridged.cleanup ?? null;
         }
         currentProvider = bridgedNext;
         clients = createClientsForProvider(bridgedNext, io, deps, timeoutMs, probeTimeoutMs);
         const nextDiscovery = await runStartupProbe(bridgedModel);
         if (nextDiscovery.reachable.length === 0) {
+          await pendingCleanup?.().catch(() => {});
           warn(io, `未从 ${bridgedNext.name} 检测到可连通模型，已保持原供应商（${prevProvider.name}）。`);
           currentProvider = prevProvider;
           clients = prevClients;
@@ -797,11 +921,14 @@ export async function main(deps: CliDeps): Promise<number> {
           await probes.replaceAll(prevRecords);
           return false;
         }
+        await releaseActiveCleanup();
+        activeCleanup = pendingCleanup;
         const fastest = nextDiscovery.reachable[0]?.model.id ?? null;
         session.prefs.model = fastest;
         success(io, `已切换供应商为 ${bridgedNext.name}，当前模型：${fastest ?? '未选择'}`);
         return true;
       } catch (error) {
+        await pendingCleanup?.().catch(() => {});
         currentProvider = prevProvider;
         clients = prevClients;
         catalog.setModels(prevModels);
@@ -813,9 +940,12 @@ export async function main(deps: CliDeps): Promise<number> {
     };
 
     selectorDeps.getQuickSwitchTargets = () =>
-      discoverReadyProviders(deps.env, { hasLocalLmStudio, sessionKeys }).filter(
-        (candidate) => candidate.provider.id !== currentProvider.id,
-      );
+      discoverReadyProviders(deps.env, {
+        runningLocalServers,
+        installedLocalLabels,
+        hasLocalRuntime,
+        sessionKeys,
+      }).filter((candidate) => candidate.provider.id !== currentProvider.id);
     selectorDeps.onSwitchProvider = switchToProvider;
 
     const commands: CommandContext = {
@@ -867,5 +997,8 @@ export async function main(deps: CliDeps): Promise<number> {
   } catch (error) {
     reportError(io, error, secrets);
     return exitCodeFor(error);
+  } finally {
+    process.removeListener('SIGTERM', onTermSignal);
+    await releaseActiveCleanup();
   }
 }

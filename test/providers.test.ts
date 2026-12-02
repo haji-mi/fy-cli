@@ -54,12 +54,13 @@ describe('resolveProviderConfig', () => {
 
     const hy = resolveProviderConfig({ provider: 'hy' }, {});
     expect(hy).toMatchObject({
-      id: 'lmstudio',
-      baseUrl: 'http://127.0.0.1:1234/v1',
+      id: 'local',
+      baseUrl: 'http://127.0.0.1:8080/v1',
       apiKey: '',
       requiresKey: false,
     });
     expect(findProviderPreset('lms')?.id).toBe('lmstudio');
+    expect(findProviderPreset('llama.cpp')?.id).toBe('llamacpp');
   });
 
   it('rejects unknown provider names and invalid base URLs', () => {
@@ -85,19 +86,19 @@ describe('resolveProviderConfig', () => {
     expect(uninstallLines('darwin').join('\n')).toContain('rm -rf ~/.fy-cli');
   });
 
-  it('discovers local LM Studio and env/session cloud providers for one-step selection', () => {
+  it('discovers local runtimes and env/session cloud providers for one-step selection', () => {
     const ready = discoverReadyProviders(
       { NVIDIA_API_KEY: 'nvapi-123456' },
       { hasLocalLmStudio: true, localModelHint: 'hy-mt3-1.8b', sessionKeys: { deepseek: 'sk-ds-999' } },
     );
-    expect(ready.map((c) => c.provider.id)).toEqual(['lmstudio', 'nvidia', 'deepseek']);
+    expect(ready.map((c) => c.provider.id)).toEqual(['local', 'nvidia', 'deepseek']);
     expect(ready[0]?.badge).toContain('hy-mt3-1.8b');
     expect(ready[1]?.summary).toContain('NVIDIA_API_KEY');
   });
 
   it('resolves quick provider switching by alias without re-prompting when credentials exist', () => {
     const hy = resolveQuickProvider('hy', {});
-    expect(hy.resolved).toMatchObject({ id: 'lmstudio', requiresKey: false });
+    expect(hy.resolved).toMatchObject({ id: 'local', requiresKey: false });
 
     const nv = resolveQuickProvider('nvidia', { NVIDIA_API_KEY: 'nvapi-ok' });
     expect(nv.resolved).toMatchObject({ id: 'nvidia', apiKey: 'nvapi-ok' });

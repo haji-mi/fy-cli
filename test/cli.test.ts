@@ -817,8 +817,8 @@ describe('interactive fresh startup & model connectivity probing', () => {
       detectLocalLmsImpl: () => true,
       promptQuickLaunchImpl: async (_io, candidates) => {
         quickLaunchCount += 1;
-        // Default first choice is local LM Studio; second is NVIDIA
-        expect(candidates.map((c) => c.provider.id)).toEqual(['lmstudio', 'nvidia']);
+        // Default first choice is universal local adapter; second is NVIDIA
+        expect(candidates.map((c) => c.provider.id)).toEqual(['local', 'nvidia']);
         return candidates[0]?.provider ?? null;
       },
       promptProviderImpl: async () => {
@@ -828,6 +828,8 @@ describe('interactive fresh startup & model connectivity probing', () => {
       ensureLmStudioImpl: async () => ({
         baseUrl: 'http://127.0.0.1:1235/v1',
         modelId: 'hy-mt3-1.8b',
+        kernel: 'lmstudio',
+        kernelLabel: 'LM Studio',
         autoStarted: false,
         autoLoaded: false,
       }),
@@ -850,6 +852,6 @@ describe('interactive fresh startup & model connectivity probing', () => {
     expect(seenUrls.some((u) => u.startsWith('http://127.0.0.1:1235/v1'))).toBe(true);
     expect(seenUrls.some((u) => u.startsWith('https://integrate.api.nvidia.com/v1'))).toBe(true);
     expect(result.err).toContain('已切换供应商为 NVIDIA Build');
-    expect(result.err).toContain('已切换供应商为 LM Studio');
+    expect(result.err).toContain('已切换供应商为 本地推理（LM Studio）');
   });
 });

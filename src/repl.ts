@@ -27,13 +27,23 @@ export const SLASH_COMPLETIONS: readonly string[] = [
   '/model',
   '/model refresh',
   '/model test',
+  '/local',
   '/hy',
+  '/llamacpp',
+  '/lmstudio',
+  '/ollama',
+  '/vllm',
+  '/sglang',
   '/nvidia',
   '/deepseek',
   '/provider',
   '/provider list',
-  '/provider nvidia',
+  '/provider local',
+  '/provider llamacpp',
   '/provider lmstudio',
+  '/provider ollama',
+  '/provider vllm',
+  '/provider nvidia',
   '/lang',
   '/to',
   '/swap',
@@ -105,7 +115,7 @@ export async function runRepl(deps: ReplDeps): Promise<number> {
   const providerName = commandCtx.getProvider?.().name;
   heading(io, providerName ? `fy · AI 翻译（${providerName}）` : 'fy · AI 翻译');
   info(io, `模型：${currentModel ?? '未选择'}${latencyText}${poolText} · 当前方向：${directionText}`);
-  dim(io, '全新会话状态 · 不带 / 直接翻译，加 / 下指令（/model 统一换模型，/hy 秒切本地，Tab 补全，/help 帮助）');
+  dim(io, '全新会话状态 · 不带 / 直接翻译，加 / 下指令（/model 统一换模型，/local 秒切本地内核，Tab 补全，/help 帮助）');
   sessionDivider(io);
   info(io, '');
 
