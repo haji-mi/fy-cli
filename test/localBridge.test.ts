@@ -103,9 +103,11 @@ describe('ensureLmStudioBridge', () => {
       },
     });
 
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       baseUrl: 'http://127.0.0.1:1235/v1',
       modelId: 'hy-mt3-1.8b',
+      kernel: 'lmstudio',
+      kernelLabel: 'LM Studio',
       autoStarted: true,
       autoLoaded: true,
     });

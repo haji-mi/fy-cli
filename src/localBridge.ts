@@ -1,17 +1,54 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { FyError } from './errors.js';
 import type { FetchLike } from './openaiCompat.js';
 import { dim, success, type IO } from './ui.js';
 
-export const HY_MT_MODEL_PATTERN = /(?:^|[/\-_.])(?:hy-?mt|hunyuan-?mt)(?:$|[/\-_.0-9])/i;
-const LOCAL_EMBEDDING_PATTERN = /(?:^|[/\-_.])(?:embed|embeddings?|rerank(?:er)?|bge|e5|nomic-embed)(?:$|[/\-_.0-9])/i;
+export const HY_MT_MODEL_PATTERN = /(?:^|[/\\_. -])(?:hy-?mt|hunyuan-?mt)(?:$|[/\\_.0-9-])/i;
+export const SPECIALIZED_MT_MODEL_PATTERN =
+  /(?:^|[/\\_. -])(?:hy-?mt|hunyuan-?mt|translategemma|towerinstruct|tower-?|alma-?|aya-?expanse|aya-?23|nllb|madlad)(?:$|[/\\_.0-9-])/i;
+const LOCAL_EMBEDDING_PATTERN =
+  /(?:^|[/\\_. -])(?:embed|embeddings?|rerank(?:er)?|bge|e5|nomic-embed|mxbai-embed|snowflake-arctic-embed)(?:$|[/\\_.0-9-])/i;
+
+export type LocalKernelKind =
+  | 'local'
+  | 'lmstudio'
+  | 'llamacpp'
+  | 'ollama'
+  | 'vllm'
+  | 'sglang'
+  | 'jan'
+  | 'tabby'
+  | 'xinference';
+
+export interface LocalKernelSpec {
+  id: Exclude<LocalKernelKind, 'local'>;
+  label: string;
+  defaultPorts: readonly number[];
+}
+
+export const LOCAL_KERNEL_SPECS: readonly LocalKernelSpec[] = [
+  { id: 'lmstudio', label: 'LM Studio', defaultPorts: [1234, 1235] },
+  { id: 'llamacpp', label: 'llama.cpp', defaultPorts: [8080, 8081] },
+  { id: 'ollama', label: 'Ollama', defaultPorts: [11434] },
+  { id: 'vllm', label: 'vLLM / LocalAI', defaultPorts: [8000] },
+  { id: 'sglang', label: 'SGLang', defaultPorts: [30000] },
+  { id: 'jan', label: 'Jan', defaultPorts: [1337] },
+  { id: 'tabby', label: 'TabbyAPI', defaultPorts: [5000] },
+  { id: 'xinference', label: 'Xinference', defaultPorts: [9997] },
+];
 
 export function isHyMtModel(modelId: string | null | undefined): boolean {
   if (!modelId) return false;
   return HY_MT_MODEL_PATTERN.test(modelId.trim());
+}
+
+export function isSpecializedMtModel(modelId: string | null | undefined): boolean {
+  if (!modelId) return false;
+  return SPECIALIZED_MT_MODEL_PATTERN.test(modelId.trim());
 }
 
 export interface CommandRunResult {
@@ -63,15 +100,16 @@ export function defaultRunLmsCommand(
   });
 }
 
-export function findLmsExecutable(
+function searchBinaryOnPath(
+  binaryName: string,
+  extraCandidates: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   exists: (filePath: string) => boolean = existsSync,
 ): string | null {
-  const binaryName = platform === 'win32' ? 'lms.exe' : 'lms';
-  const defaultBin = path.join(os.homedir(), '.lmstudio', 'bin', binaryName);
-  if (exists(defaultBin)) return defaultBin;
-
+  for (const candidate of extraCandidates) {
+    if (candidate && exists(candidate)) return candidate;
+  }
   const pathEnv = env.PATH ?? env.Path ?? '';
   const separator = platform === 'win32' ? ';' : ':';
   for (const dir of pathEnv.split(separator)) {
@@ -81,6 +119,104 @@ export function findLmsExecutable(
     if (exists(candidate)) return candidate;
   }
   return null;
+}
+
+export function findLmsExecutable(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (filePath: string) => boolean = existsSync,
+): string | null {
+  const binaryName = platform === 'win32' ? 'lms.exe' : 'lms';
+  const defaultBin = path.join(os.homedir(), '.lmstudio', 'bin', binaryName);
+  return searchBinaryOnPath(binaryName, [defaultBin], env, platform, exists);
+}
+
+export function findOllamaExecutable(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (filePath: string) => boolean = existsSync,
+): string | null {
+  const binaryName = platform === 'win32' ? 'ollama.exe' : 'ollama';
+  const extras =
+    platform === 'win32'
+      ? [path.join(env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Ollama', binaryName)]
+      : ['/usr/local/bin/ollama', '/opt/homebrew/bin/ollama'];
+  return searchBinaryOnPath(binaryName, extras, env, platform, exists);
+}
+
+export function findLlamaServerExecutable(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (filePath: string) => boolean = existsSync,
+): string | null {
+  const explicit = env.FY_LLAMA_SERVER?.trim();
+  if (explicit && exists(explicit)) return explicit;
+  const binaryName = platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+  const extras =
+    platform === 'win32'
+      ? [
+          path.join(os.homedir(), '.local', 'bin', binaryName),
+          path.join('C:\\Program Files\\llama.cpp', binaryName),
+        ]
+      : [
+          path.join(os.homedir(), '.local', 'bin', binaryName),
+          '/opt/homebrew/bin/llama-server',
+          '/usr/local/bin/llama-server',
+        ];
+  return searchBinaryOnPath(binaryName, extras, env, platform, exists);
+}
+
+export function detectInstalledLocalRuntimes(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (filePath: string) => boolean = existsSync,
+): { lmstudio: string | null; ollama: string | null; llamacpp: string | null } {
+  return {
+    lmstudio: findLmsExecutable(env, platform, exists),
+    ollama: findOllamaExecutable(env, platform, exists),
+    llamacpp: findLlamaServerExecutable(env, platform, exists),
+  };
+}
+
+export function discoverLocalGgufFiles(
+  env: NodeJS.ProcessEnv = process.env,
+  maxDepth = 3,
+): string[] {
+  const roots = [
+    env.FY_LOCAL_MODELS_DIR?.trim(),
+    path.join(os.homedir(), '.lmstudio', 'models'),
+    path.join(os.homedir(), '.cache', 'lm-studio', 'models'),
+    path.join(os.homedir(), 'models'),
+    process.platform === 'win32' ? 'D:\\Model' : '',
+  ].filter((dir): dir is string => Boolean(dir && existsSync(dir)));
+
+  const found: string[] = [];
+  const walk = (dir: string, depth: number): void => {
+    if (depth > maxDepth || found.length >= 40) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isFile() && /\.gguf$/i.test(entry.name) && !LOCAL_EMBEDDING_PATTERN.test(entry.name)) {
+        found.push(fullPath);
+      } else if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
+        walk(fullPath, depth + 1);
+      }
+    }
+  };
+
+  for (const root of new Set(roots)) {
+    walk(root, 0);
+  }
+  return found.sort((a, b) => {
+    const scoreA = isHyMtModel(a) ? 2 : isSpecializedMtModel(a) ? 1 : 0;
+    const scoreB = isHyMtModel(b) ? 2 : isSpecializedMtModel(b) ? 1 : 0;
+    return scoreB - scoreA || a.localeCompare(b);
+  });
 }
 
 export function parseLmsServerPort(output: string): number | null {
@@ -142,7 +278,11 @@ export function parseLmsLoadedModels(output: string): string[] {
   return models;
 }
 
-export function pickPreferredLocalModel(models: readonly string[], preferred?: string | null): string | null {
+export function pickPreferredLocalModel(
+  models: readonly string[],
+  preferred?: string | null,
+  preferHyMt = true,
+): string | null {
   const cleaned = models.map((m) => m.trim()).filter((m) => m && !LOCAL_EMBEDDING_PATTERN.test(m));
   if (cleaned.length === 0) return null;
   if (preferred?.trim()) {
@@ -152,27 +292,299 @@ export function pickPreferredLocalModel(models: readonly string[], preferred?: s
     const partial = cleaned.find((m) => m.toLowerCase().includes(needle));
     if (partial) return partial;
   }
-  const hyModel = cleaned.find((m) => isHyMtModel(m));
-  if (hyModel) return hyModel;
+  if (preferHyMt) {
+    const hyModel = cleaned.find((m) => isHyMtModel(m));
+    if (hyModel) return hyModel;
+  }
+  const mtModel = cleaned.find((m) => isSpecializedMtModel(m));
+  if (mtModel) return mtModel;
   return cleaned[0] ?? null;
 }
 
-async function probeEndpointModels(baseUrl: string, fetchImpl: FetchLike, timeoutMs = 2500): Promise<string[] | null> {
+export function extractModelIdsFromPayload(payload: unknown): string[] {
+  if (!payload || typeof payload !== 'object') return [];
+  const root = payload as { data?: unknown; models?: unknown };
+  const list = Array.isArray(root.data) ? root.data : Array.isArray(root.models) ? root.models : null;
+  if (!list) return [];
+  const ids: string[] = [];
+  for (const entry of list) {
+    if (typeof entry === 'string' && entry.trim()) {
+      ids.push(entry.trim());
+      continue;
+    }
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as { id?: unknown; name?: unknown; model?: unknown };
+    const id =
+      (typeof item.id === 'string' && item.id.trim()) ||
+      (typeof item.model === 'string' && item.model.trim()) ||
+      (typeof item.name === 'string' && item.name.trim()) ||
+      '';
+    if (id) ids.push(id);
+  }
+  return ids;
+}
+
+export async function probeEndpointModels(
+  baseUrl: string,
+  fetchImpl: FetchLike,
+  timeoutMs = 1500,
+): Promise<string[] | null> {
+  const normalized = baseUrl.replace(/\/+$/, '');
   try {
-    const response = await fetchImpl(`${baseUrl.replace(/\/+$/, '')}/models`, {
+    const response = await fetchImpl(`${normalized}/models`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!response.ok) return null;
-    const payload = (await response.json()) as { data?: Array<{ id?: unknown }> };
-    if (!Array.isArray(payload?.data)) return null;
-    return payload.data
-      .map((entry) => (typeof entry?.id === 'string' ? entry.id.trim() : ''))
-      .filter(Boolean);
+    if (response.ok) {
+      const payload = (await response.json()) as unknown;
+      const ids = extractModelIdsFromPayload(payload);
+      if (ids.length > 0) return ids;
+      // Some llama.cpp / custom servers return empty data before /props fallback
+      if (payload && typeof payload === 'object' && ('data' in payload || 'models' in payload)) {
+        return ids;
+      }
+    }
   } catch {
-    return null;
+    // Fall through to llama.cpp /props fallback below when applicable
   }
+
+  // Fallback for older llama.cpp servers exposing /props at server root
+  const rootUrl = normalized.replace(/\/v1$/i, '');
+  if (rootUrl !== normalized) {
+    try {
+      const propsResp = await fetchImpl(`${rootUrl}/props`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (propsResp.ok) {
+        const props = (await propsResp.json()) as {
+          model_alias?: unknown;
+          model_path?: unknown;
+          default_generation_settings?: { model?: unknown };
+        };
+        const raw =
+          (typeof props.model_alias === 'string' && props.model_alias.trim()) ||
+          (typeof props.default_generation_settings?.model === 'string' &&
+            props.default_generation_settings.model.trim()) ||
+          (typeof props.model_path === 'string' && props.model_path.trim()) ||
+          '';
+        if (raw) return [raw];
+      }
+    } catch {
+      // Not reachable
+    }
+  }
+
+  return null;
+}
+
+export interface DiscoveredLocalServer {
+  kernel: Exclude<LocalKernelKind, 'local'>;
+  kernelLabel: string;
+  baseUrl: string;
+  models: string[];
+}
+
+function normalizeOllamaBaseUrl(ollamaHost: string | undefined): string {
+  const raw = ollamaHost?.trim();
+  if (!raw) return 'http://127.0.0.1:11434/v1';
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+  const cleaned = withScheme.replace(/\/+$/, '').replace(/0\.0\.0\.0/, '127.0.0.1');
+  return cleaned.endsWith('/v1') ? cleaned : `${cleaned}/v1`;
+}
+
+export async function discoverRunningLocalServers(options: {
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: FetchLike;
+  timeoutMs?: number;
+  onlyKernel?: Exclude<LocalKernelKind, 'local'>;
+  extraBaseUrl?: string;
+} = {}): Promise<DiscoveredLocalServer[]> {
+  const env = options.env ?? process.env;
+  const fetchImpl: FetchLike = options.fetchImpl ?? ((url, init) => fetch(url, init));
+  const timeoutMs = options.timeoutMs ?? 800;
+
+  const targets: { kernel: Exclude<LocalKernelKind, 'local'>; kernelLabel: string; baseUrl: string }[] = [];
+  const seen = new Set<string>();
+  const addTarget = (kernel: Exclude<LocalKernelKind, 'local'>, kernelLabel: string, baseUrl: string): void => {
+    const normalized = baseUrl.replace(/\/+$/, '');
+    if (seen.has(normalized)) return;
+    seen.add(normalized);
+    targets.push({ kernel, kernelLabel, baseUrl: normalized });
+  };
+
+  if (options.extraBaseUrl?.trim()) {
+    const k = options.onlyKernel ?? 'llamacpp';
+    const spec = LOCAL_KERNEL_SPECS.find((s) => s.id === k);
+    addTarget(k, spec?.label ?? '本地推理服务', options.extraBaseUrl.trim());
+  }
+  if (!options.onlyKernel && env.FY_LOCAL_URL?.trim()) {
+    addTarget('llamacpp', '自定义本地服务', env.FY_LOCAL_URL.trim());
+  }
+
+  for (const spec of LOCAL_KERNEL_SPECS) {
+    if (options.onlyKernel && spec.id !== options.onlyKernel) continue;
+    if (spec.id === 'ollama') {
+      addTarget('ollama', spec.label, normalizeOllamaBaseUrl(env.OLLAMA_HOST));
+    }
+    for (const port of spec.defaultPorts) {
+      addTarget(spec.id, spec.label, `http://127.0.0.1:${port}/v1`);
+    }
+  }
+
+  const probed = await Promise.all(
+    targets.map(async (target) => {
+      const models = await probeEndpointModels(target.baseUrl, fetchImpl, timeoutMs);
+      if (!models) return null;
+      return {
+        kernel: target.kernel,
+        kernelLabel: target.kernelLabel,
+        baseUrl: target.baseUrl,
+        models,
+      } satisfies DiscoveredLocalServer;
+    }),
+  );
+
+  return probed.filter((item): item is DiscoveredLocalServer => item !== null);
+}
+
+async function findFreePort(preferredPort = 8080): Promise<number> {
+  const tryPort = (port: number): Promise<number | null> =>
+    new Promise((resolve) => {
+      const server = net.createServer();
+      server.unref();
+      server.once('error', () => resolve(null));
+      server.listen(port, '127.0.0.1', () => {
+        const addr = server.address();
+        const actual = typeof addr === 'object' && addr ? addr.port : port;
+        server.close(() => resolve(actual));
+      });
+    });
+
+  const preferred = await tryPort(preferredPort);
+  if (preferred) return preferred;
+  const random = await tryPort(0);
+  if (!random) throw new FyError('network', '无法为本地 llama-server 分配空闲端口');
+  return random;
+}
+
+export interface ManagedServerHandle {
+  baseUrl: string;
+  modelId: string;
+  cleanup: () => Promise<void>;
+}
+
+export type SpawnLlamaServerFn = (options: {
+  binary: string;
+  ggufPath: string;
+  port: number;
+  ctxSize: number;
+  gpuLayers: string;
+}) => { pid?: number; kill: () => void };
+
+function defaultSpawnLlamaServer(options: {
+  binary: string;
+  ggufPath: string;
+  port: number;
+  ctxSize: number;
+  gpuLayers: string;
+}): { pid?: number; kill: () => void } {
+  const child = spawn(
+    options.binary,
+    [
+      '-m',
+      options.ggufPath,
+      '--host',
+      '127.0.0.1',
+      '--port',
+      String(options.port),
+      '-ngl',
+      options.gpuLayers,
+      '-c',
+      String(options.ctxSize),
+    ],
+    { windowsHide: true, stdio: 'ignore' },
+  );
+  return {
+    pid: child.pid,
+    kill: () => {
+      try {
+        child.kill();
+      } catch {
+        // Ignore already exited
+      }
+    },
+  };
+}
+
+export async function launchManagedLlamaServer(options: {
+  io: IO;
+  ggufPath: string;
+  binary: string;
+  preferredPort?: number;
+  ctxSize?: number;
+  gpuLayers?: string;
+  silent?: boolean;
+  startupTimeoutMs?: number;
+  fetchImpl?: FetchLike;
+  spawnServer?: SpawnLlamaServerFn;
+  pollIntervalMs?: number;
+}): Promise<ManagedServerHandle> {
+  const fetchImpl: FetchLike = options.fetchImpl ?? ((url, init) => fetch(url, init));
+  const spawnServer = options.spawnServer ?? defaultSpawnLlamaServer;
+  const port = await findFreePort(options.preferredPort ?? 8080);
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+  const healthUrl = `http://127.0.0.1:${port}/health`;
+  const modelDisplay = path.basename(options.ggufPath);
+
+  if (!options.silent) {
+    dim(options.io, `正在通过 llama.cpp（llama-server）加载 ${modelDisplay}（端口 ${port}）…`);
+  }
+
+  const proc = spawnServer({
+    binary: options.binary,
+    ggufPath: options.ggufPath,
+    port,
+    ctxSize: options.ctxSize ?? 8192,
+    gpuLayers: options.gpuLayers ?? 'auto',
+  });
+
+  const cleanup = async (): Promise<void> => {
+    proc.kill();
+  };
+
+  const deadline = Date.now() + (options.startupTimeoutMs ?? 45_000);
+  const pollMs = options.pollIntervalMs ?? 300;
+  let lastStatus = 0;
+
+  while (Date.now() < deadline) {
+    try {
+      const health = await fetchImpl(healthUrl, { method: 'GET', signal: AbortSignal.timeout(1500) });
+      lastStatus = health.status;
+      if (health.ok) {
+        const models = (await probeEndpointModels(baseUrl, fetchImpl, 2000)) ?? [modelDisplay];
+        const modelId = pickPreferredLocalModel(models, modelDisplay) ?? modelDisplay;
+        if (!options.silent) {
+          success(options.io, `llama.cpp 本地服务已就绪：${modelId}（${baseUrl}）`);
+        }
+        return { baseUrl, modelId, cleanup };
+      }
+    } catch {
+      // Server still booting
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+
+  await cleanup();
+  throw new FyError(
+    'timeout',
+    `llama-server 启动或加载模型超时（${modelDisplay}${lastStatus ? ` · HTTP ${lastStatus}` : ''}）`,
+    {
+      hint: '请确认 GGUF 文件完整且显存/内存充足，或手动运行 llama-server 后再通过 --provider llamacpp 连接。',
+    },
+  );
 }
 
 export interface LmStudioBridgeOptions {
@@ -190,8 +602,11 @@ export interface LmStudioBridgeOptions {
 export interface LmStudioBridgeResult {
   baseUrl: string;
   modelId: string | null;
+  kernel?: Exclude<LocalKernelKind, 'local'>;
+  kernelLabel?: string;
   autoStarted: boolean;
   autoLoaded: boolean;
+  cleanup?: () => Promise<void>;
 }
 
 export async function ensureLmStudioBridge(options: LmStudioBridgeOptions): Promise<LmStudioBridgeResult> {
@@ -202,20 +617,20 @@ export async function ensureLmStudioBridge(options: LmStudioBridgeOptions): Prom
   let autoStarted = false;
   let autoLoaded = false;
 
-  // 1. If user explicitly supplied --base-url / FY_BASE_URL, probe it directly first.
   if (options.explicitBaseUrl) {
-    const models = await probeEndpointModels(activeBaseUrl, fetchImpl);
+    const models = await probeEndpointModels(activeBaseUrl, fetchImpl, 2500);
     if (models) {
       return {
         baseUrl: activeBaseUrl,
         modelId: pickPreferredLocalModel(models, options.preferredModel),
+        kernel: 'lmstudio',
+        kernelLabel: 'LM Studio',
         autoStarted: false,
         autoLoaded: false,
       };
     }
   }
 
-  // 2. Check lms CLI to discover active server port or auto-start local server.
   const lmsBin = (options.findLms ?? (() => findLmsExecutable(options.env)))();
   let endpointModels: string[] | null = null;
 
@@ -239,7 +654,6 @@ export async function ensureLmStudioBridge(options: LmStudioBridgeOptions): Prom
       activeBaseUrl = `http://127.0.0.1:${port}/v1`;
     }
 
-    // 3. Check loaded models in memory; auto-load HY-MT or preferred model if none loaded.
     const psRes = await runLms(lmsBin, ['ps'], 10_000).catch(() => null);
     const loaded = psRes ? parseLmsLoadedModels(`${psRes.stdout}\n${psRes.stderr}`) : [];
     let selectedLoaded = pickPreferredLocalModel(loaded, options.preferredModel);
@@ -270,22 +684,25 @@ export async function ensureLmStudioBridge(options: LmStudioBridgeOptions): Prom
       return {
         baseUrl: activeBaseUrl,
         modelId: resolvedModel,
+        kernel: 'lmstudio',
+        kernelLabel: 'LM Studio',
         autoStarted,
         autoLoaded,
       };
     }
   }
 
-  // 4. Fallback without lms CLI: probe default LM Studio ports directly (1234, 1235).
   const fallbackUrls = options.explicitBaseUrl
     ? [activeBaseUrl]
     : [...new Set([activeBaseUrl, 'http://127.0.0.1:1234/v1', 'http://127.0.0.1:1235/v1'])];
   for (const candidateUrl of fallbackUrls) {
-    const models = await probeEndpointModels(candidateUrl, fetchImpl);
+    const models = await probeEndpointModels(candidateUrl, fetchImpl, 2000);
     if (models) {
       return {
         baseUrl: candidateUrl,
         modelId: pickPreferredLocalModel(models, options.preferredModel),
+        kernel: 'lmstudio',
+        kernelLabel: 'LM Studio',
         autoStarted,
         autoLoaded,
       };
@@ -295,6 +712,276 @@ export async function ensureLmStudioBridge(options: LmStudioBridgeOptions): Prom
   throw new FyError('network', `无法连接本地 LM Studio 服务（${activeBaseUrl}）`, {
     hint: lmsBin
       ? '请确认 LM Studio 本地模型已下载并尝试手动执行 lms server start 与 lms load hy-mt3-1.8b。'
-      : '请先安装并启动 LM Studio Local Server（默认端口 1234/1235），或通过 --base-url 指定本地推理服务地址。',
+      : '请先安装并启动 LM Studio Local Server（默认端口 1234/1235），或改用 --provider llamacpp / --provider ollama / --base-url。',
+  });
+}
+
+export interface LocalBridgeOptions {
+  io: IO;
+  kernel: LocalKernelKind;
+  baseUrl: string;
+  explicitBaseUrl?: boolean;
+  preferredModel?: string | null;
+  ggufPath?: string | null;
+  preferHyMt?: boolean;
+  silent?: boolean;
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: FetchLike;
+  findLms?: () => string | null;
+  findOllama?: () => string | null;
+  findLlamaServer?: () => string | null;
+  discoverGguf?: () => string[];
+  runLms?: RunLmsCommand;
+  spawnLlamaServer?: SpawnLlamaServerFn;
+}
+
+export async function ensureLocalBridge(options: LocalBridgeOptions): Promise<LmStudioBridgeResult> {
+  const env = options.env ?? process.env;
+  const fetchImpl: FetchLike = options.fetchImpl ?? ((url, init) => fetch(url, init));
+  const silent = options.silent ?? false;
+  const ggufPath = options.ggufPath?.trim() || env.FY_GGUF_PATH?.trim() || null;
+  const findLlama = options.findLlamaServer ?? (() => findLlamaServerExecutable(env));
+  const findLms = options.findLms ?? (() => findLmsExecutable(env));
+  const findOllama = options.findOllama ?? (() => findOllamaExecutable(env));
+  const discoverGguf = options.discoverGguf ?? (() => discoverLocalGgufFiles(env));
+
+  // Case 1: Explicit --gguf / FY_GGUF_PATH -> launch managed llama.cpp server directly.
+  if (ggufPath) {
+    if (!existsSync(ggufPath) && !options.spawnLlamaServer) {
+      throw new FyError('config', `找不到 GGUF 模型文件：${ggufPath}`, {
+        hint: '请确认 --gguf 或 FY_GGUF_PATH 指向存在的 .gguf 文件。',
+      });
+    }
+    const llamaBin = findLlama();
+    if (!llamaBin) {
+      throw new FyError('config', '未找到 llama-server 可执行文件，无法直接托管 GGUF 模型', {
+        hint: '请安装 llama.cpp 并将 llama-server 加入 PATH，或通过 FY_LLAMA_SERVER 指定路径；也可改用 LM Studio / Ollama 加载该 GGUF。',
+      });
+    }
+    const preferredPort = Number(env.FY_LOCAL_PORT ?? 8080) || 8080;
+    const managed = await launchManagedLlamaServer({
+      io: options.io,
+      ggufPath,
+      binary: llamaBin,
+      preferredPort,
+      silent,
+      fetchImpl,
+      spawnServer: options.spawnLlamaServer,
+    });
+    return {
+      baseUrl: managed.baseUrl,
+      modelId: managed.modelId,
+      kernel: 'llamacpp',
+      kernelLabel: 'llama.cpp',
+      autoStarted: true,
+      autoLoaded: true,
+      cleanup: managed.cleanup,
+    };
+  }
+
+  // Case 2: Explicit lmstudio kernel -> use LM Studio auto-bridge directly.
+  if (options.kernel === 'lmstudio') {
+    return await ensureLmStudioBridge({
+      io: options.io,
+      baseUrl: options.baseUrl,
+      explicitBaseUrl: options.explicitBaseUrl,
+      preferredModel: options.preferredModel,
+      silent,
+      env,
+      fetchImpl,
+      findLms,
+      runLms: options.runLms,
+    });
+  }
+
+  // Case 3: Explicit ollama kernel -> probe OLLAMA_HOST/11434 first, or guide/start.
+  if (options.kernel === 'ollama') {
+    const ollamaUrl = options.explicitBaseUrl ? options.baseUrl : normalizeOllamaBaseUrl(env.OLLAMA_HOST);
+    const models = await probeEndpointModels(ollamaUrl, fetchImpl, 2000);
+    if (models) {
+      return {
+        baseUrl: ollamaUrl,
+        modelId: pickPreferredLocalModel(models, options.preferredModel, options.preferHyMt ?? true),
+        kernel: 'ollama',
+        kernelLabel: 'Ollama',
+        autoStarted: false,
+        autoLoaded: false,
+      };
+    }
+    const ollamaBin = findOllama();
+    throw new FyError('network', `无法连接本地 Ollama 服务（${ollamaUrl}）`, {
+      hint: ollamaBin
+        ? '请先启动 Ollama（运行 ollama serve 或打开 Ollama 客户端），并确保已拉取对话模型（如 ollama pull qwen2.5）。'
+        : '请先安装并启动 Ollama（https://ollama.com），或使用 --provider local 自动发现其他已运行的本地推理内核。',
+    });
+  }
+
+  // Case 4: Explicit llamacpp kernel -> probe running llama-server on 8080/8081/explicitBaseUrl, or auto-launch if llama-server + GGUF available.
+  if (options.kernel === 'llamacpp') {
+    const running = await discoverRunningLocalServers({
+      env,
+      fetchImpl,
+      onlyKernel: 'llamacpp',
+      extraBaseUrl: options.explicitBaseUrl ? options.baseUrl : undefined,
+    });
+    const first = running[0];
+    if (first) {
+      const modelId = pickPreferredLocalModel(first.models, options.preferredModel, options.preferHyMt ?? true);
+      if (!silent) success(options.io, `已连接本地 llama.cpp 服务（${first.baseUrl}）`);
+      return {
+        baseUrl: first.baseUrl,
+        modelId,
+        kernel: 'llamacpp',
+        kernelLabel: 'llama.cpp',
+        autoStarted: false,
+        autoLoaded: false,
+      };
+    }
+
+    const llamaBin = findLlama();
+    if (llamaBin) {
+      const ggufs = discoverGguf();
+      const targetGguf = options.preferredModel
+        ? ggufs.find((file) => file.toLowerCase().includes(options.preferredModel!.toLowerCase())) ?? ggufs[0]
+        : ggufs[0];
+      if (targetGguf) {
+        const managed = await launchManagedLlamaServer({
+          io: options.io,
+          ggufPath: targetGguf,
+          binary: llamaBin,
+          preferredPort: Number(env.FY_LOCAL_PORT ?? 8080) || 8080,
+          silent,
+          fetchImpl,
+          spawnServer: options.spawnLlamaServer,
+        });
+        return {
+          baseUrl: managed.baseUrl,
+          modelId: managed.modelId,
+          kernel: 'llamacpp',
+          kernelLabel: 'llama.cpp',
+          autoStarted: true,
+          autoLoaded: true,
+          cleanup: managed.cleanup,
+        };
+      }
+    }
+
+    throw new FyError('network', `未检测到运行中的 llama.cpp 服务（${options.baseUrl}）`, {
+      hint: '请先启动 llama-server -m <模型.gguf> --port 8080，或直接运行 fy --gguf <模型.gguf> 由 fy 自动托管启动。',
+    });
+  }
+
+  // Case 5: Specific OpenAI-compat local engine (vllm / sglang / jan / tabby / xinference)
+  if (options.kernel !== 'local') {
+    const running = await discoverRunningLocalServers({
+      env,
+      fetchImpl,
+      onlyKernel: options.kernel,
+      extraBaseUrl: options.explicitBaseUrl ? options.baseUrl : undefined,
+    });
+    const matched = running[0];
+    if (matched) {
+      const modelId = pickPreferredLocalModel(matched.models, options.preferredModel, options.preferHyMt ?? true);
+      if (!silent) success(options.io, `已连接本地 ${matched.kernelLabel} 服务（${matched.baseUrl}）`);
+      return {
+        baseUrl: matched.baseUrl,
+        modelId,
+        kernel: matched.kernel,
+        kernelLabel: matched.kernelLabel,
+        autoStarted: false,
+        autoLoaded: false,
+      };
+    }
+    const spec = LOCAL_KERNEL_SPECS.find((s) => s.id === options.kernel);
+    throw new FyError('network', `无法连接本地 ${spec?.label ?? options.kernel} 服务（${options.baseUrl}）`, {
+      hint: `请确认 ${spec?.label ?? options.kernel} 已启动并监听 ${options.baseUrl}，或用 --base-url 指定实际端口。`,
+    });
+  }
+
+  // Case 6: Universal `local` auto-adapter!
+  // Step 6a: Probe ALL running local OpenAI-compatible kernels in parallel first (fastest, kernel-agnostic).
+  const runningServers = await discoverRunningLocalServers({
+    env,
+    fetchImpl,
+    extraBaseUrl: options.explicitBaseUrl ? options.baseUrl : undefined,
+  });
+
+  if (runningServers.length > 0) {
+    // Score servers: prefer exact preferredModel match, then HY-MT / specialized MT model, then any chat LLM.
+    const scored = runningServers
+      .map((server) => {
+        const picked = pickPreferredLocalModel(server.models, options.preferredModel, options.preferHyMt ?? true);
+        let score = picked ? 10 : 0;
+        if (picked && options.preferredModel && picked.toLowerCase().includes(options.preferredModel.toLowerCase())) {
+          score += 100;
+        }
+        if (picked && isHyMtModel(picked)) score += 50;
+        else if (picked && isSpecializedMtModel(picked)) score += 30;
+        return { server, picked, score };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    const best = scored[0];
+    if (best && best.picked) {
+      if (!silent) {
+        success(options.io, `已自动连接本地 ${best.server.kernelLabel} 服务（${best.server.baseUrl} · ${best.picked}）`);
+      }
+      return {
+        baseUrl: best.server.baseUrl,
+        modelId: best.picked,
+        kernel: best.server.kernel,
+        kernelLabel: best.server.kernelLabel,
+        autoStarted: false,
+        autoLoaded: false,
+      };
+    }
+  }
+
+  // Step 6b: Nothing running yet -> auto-launch LM Studio if installed.
+  if (findLms()) {
+    return await ensureLmStudioBridge({
+      io: options.io,
+      baseUrl: options.baseUrl,
+      explicitBaseUrl: options.explicitBaseUrl,
+      preferredModel: options.preferredModel,
+      silent,
+      env,
+      fetchImpl,
+      findLms,
+      runLms: options.runLms,
+    });
+  }
+
+  // Step 6c: Fallback to standalone llama-server + discovered local GGUF file if installed.
+  const llamaBin = findLlama();
+  if (llamaBin) {
+    const ggufs = discoverGguf();
+    const targetGguf = options.preferredModel
+      ? ggufs.find((file) => file.toLowerCase().includes(options.preferredModel!.toLowerCase())) ?? ggufs[0]
+      : ggufs[0];
+    if (targetGguf) {
+      const managed = await launchManagedLlamaServer({
+        io: options.io,
+        ggufPath: targetGguf,
+        binary: llamaBin,
+        preferredPort: Number(env.FY_LOCAL_PORT ?? 8080) || 8080,
+        silent,
+        fetchImpl,
+        spawnServer: options.spawnLlamaServer,
+      });
+      return {
+        baseUrl: managed.baseUrl,
+        modelId: managed.modelId,
+        kernel: 'llamacpp',
+        kernelLabel: 'llama.cpp',
+        autoStarted: true,
+        autoLoaded: true,
+        cleanup: managed.cleanup,
+      };
+    }
+  }
+
+  throw new FyError('network', '未检测到运行中的本地推理内核（LM Studio / llama.cpp / Ollama / vLLM / SGLang 等）', {
+    hint: '启动任一本地 OpenAI 兼容服务（如 llama-server --port 8080、ollama serve、vllm serve 或 LM Studio），或用 fy --gguf <模型.gguf> / --base-url http://127.0.0.1:<端口>/v1 直连。',
   });
 }
