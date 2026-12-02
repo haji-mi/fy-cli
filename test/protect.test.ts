@@ -92,6 +92,18 @@ describe('protectContent', () => {
     const protectedContent = protectContent(source);
     expect(protectedContent.spans).toEqual([]);
     expect(protectedContent.text).toBe(source);
+    expect(protectedContent.restore(source)).toBe(source);
+    expect(protectedContent.missingTokens(source)).toEqual([]);
+  });
+
+  it('restores spans containing dollar replacement sequences literally and ignores out-of-range fake tokens', () => {
+    const source = 'Use `$1`, `$$`, `$&` and https://example.com/?a=$1';
+    const protectedContent = protectContent(source);
+    const fakeToken = protectedContent.text.replace(/X0Y/, 'X0Y') + ' FYPROTECTFAKE999X999Y';
+    const prefixMatch = /FYPROTECT[A-Z0-9]+X/.exec(protectedContent.text)?.[0] ?? 'FYPROTECT0X';
+    const withOutOfRange = `${protectedContent.text} ${prefixMatch}99999Y`;
+    expect(protectedContent.restore(withOutOfRange)).toBe(`${source} ${prefixMatch}99999Y`);
+    expect(protectedContent.missingTokens(fakeToken)).toEqual([]);
   });
 });
 

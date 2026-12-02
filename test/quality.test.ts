@@ -44,6 +44,12 @@ describe('buildQualityReport', () => {
     expect(result.warnings).toContain('行数发生变化');
   });
 
+  it('counts repeated and overlapping occurrences accurately', () => {
+    const result = report('Version 42, 42 and 42 at https://example.com https://example.com', '版本 42 与 42，位于 https://example.com');
+    expect(result.checks.numbers).toEqual({ expected: 3, preserved: 2, missing: ['42 (1)'] });
+    expect(result.checks.urls).toEqual({ expected: 2, preserved: 1, missing: ['https://example.com (1)'] });
+  });
+
   it('summarizes chunks, resume, review and warnings', () => {
     const result = report('Hello', '你好');
     result.resumedChunks = 2;

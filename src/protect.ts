@@ -32,14 +32,13 @@ function hashText(text: string): number {
 export function protectContent(input: string): ProtectedContent {
   let nonce = hashText(input).toString(36).toUpperCase();
   while (input.includes(`FYPROTECT${nonce}`)) nonce = `${nonce}X`;
+  const prefix = `FYPROTECT${nonce}X`;
+  const tokenPattern = new RegExp(`${prefix}(\\d+)Y`, 'g');
   const spans: string[] = [];
-  const tokens: string[] = [];
   const registerSpan = (span: string): string => {
     const index = spans.length;
     spans.push(span);
-    const token = `FYPROTECT${nonce}X${index}Y`;
-    tokens.push(token);
-    return token;
+    return `${prefix}${index}Y`;
   };
 
   let working = input;
@@ -55,20 +54,37 @@ export function protectContent(input: string): ProtectedContent {
     return registerSpan(match);
   });
 
-  const restore = (translated: string): string => {
-    let out = translated;
-    for (let i = 0; i < tokens.length; i += 1) {
-      out = out.split(tokens[i] as string).join(spans[i] as string);
+  const collectTokenIndices = (haystack: string): Set<number> => {
+    const found = new Set<number>();
+    if (!haystack || spans.length === 0 || !haystack.includes(prefix)) return found;
+    for (const match of haystack.matchAll(tokenPattern)) {
+      const idx = Number(match[1]);
+      if (idx >= 0 && idx < spans.length) found.add(idx);
     }
-    return out;
+    return found;
+  };
+
+  const restore = (translated: string): string => {
+    if (spans.length === 0 || !translated.includes(prefix)) return translated;
+    return translated.replace(tokenPattern, (match, rawIdx: string) => {
+      const idx = Number(rawIdx);
+      return idx >= 0 && idx < spans.length ? (spans[idx] as string) : match;
+    });
   };
 
   const missingTokens = (translated: string, expectedSource?: string): string[] => {
+    if (spans.length === 0) return [];
+    const present = collectTokenIndices(translated);
     const missing: string[] = [];
-    for (let i = 0; i < tokens.length; i += 1) {
-      const token = tokens[i] as string;
-      if (expectedSource !== undefined && !expectedSource.includes(token)) continue;
-      if (!translated.includes(token)) missing.push(spans[i] as string);
+    if (expectedSource === undefined) {
+      for (let i = 0; i < spans.length; i += 1) {
+        if (!present.has(i)) missing.push(spans[i] as string);
+      }
+      return missing;
+    }
+    const expected = [...collectTokenIndices(expectedSource)].sort((a, b) => a - b);
+    for (const idx of expected) {
+      if (!present.has(idx)) missing.push(spans[idx] as string);
     }
     return missing;
   };

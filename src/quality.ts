@@ -41,14 +41,23 @@ export interface QualityReport {
 
 function countOccurrences(text: string, value: string): number {
   if (!value) return 0;
-  return text.split(value).length - 1;
+  let count = 0;
+  let pos = 0;
+  while ((pos = text.indexOf(value, pos)) !== -1) {
+    count += 1;
+    pos += value.length;
+  }
+  return count;
 }
 
 function compareMultiset(sourceValues: string[], output: string): { expected: number; preserved: number; missing: string[] } {
+  const counts = new Map<string, number>();
+  for (const value of sourceValues) {
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
   const missing: string[] = [];
   let preserved = 0;
-  for (const value of new Set(sourceValues)) {
-    const expected = sourceValues.filter((item) => item === value).length;
+  for (const [value, expected] of counts) {
     const actual = countOccurrences(output, value);
     const found = Math.min(expected, actual);
     preserved += found;

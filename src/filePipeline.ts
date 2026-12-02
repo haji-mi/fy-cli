@@ -211,14 +211,15 @@ export async function translateFile(options: FileTranslateOptions): Promise<File
 
   const protectedContent = protectContent(source);
   const chunks = chunkText(protectedContent.text, { maxChars: chunkChars });
-  const chunkHashes = chunks.map((chunk) => sha256(chunk));
-  const sourceHash = sha256(source);
+  const checkpointEnabled = chunks.length > 1;
+  const chunkHashes = checkpointEnabled ? chunks.map((chunk) => sha256(chunk)) : [];
+  const sourceHash = checkpointEnabled ? sha256(source) : '';
   const statePath = checkpointPath(outputPath);
   const translations: (string | null)[] = new Array(chunks.length).fill(null);
   const completed: boolean[] = new Array(chunks.length).fill(false);
   let resumedChunks = 0;
 
-  if (options.resume && (await exists(statePath))) {
+  if (options.resume && checkpointEnabled && (await exists(statePath))) {
     const checkpoint = (await readJson<Checkpoint>(statePath)) ?? null;
     const compatible =
       checkpoint?.version === 1 &&
@@ -241,8 +242,14 @@ export async function translateFile(options: FileTranslateOptions): Promise<File
     }
   }
 
-  let checkpointQueue: Promise<void> = Promise.resolve();
-  const persistCheckpoint = (): Promise<void> => {
+  const CHECKPOINT_INTERVAL_MS = 1500;
+  let checkpointDirty = false;
+  let lastCheckpointAt = startedAt;
+  let inFlightCheckpoint: Promise<void> | null = null;
+
+  const writeCheckpointNow = (): Promise<void> => {
+    checkpointDirty = false;
+    lastCheckpointAt = Date.now();
     const snapshot: Checkpoint = {
       version: 1,
       sourceHash,
@@ -253,8 +260,26 @@ export async function translateFile(options: FileTranslateOptions): Promise<File
       completed,
       updatedAt: new Date().toISOString(),
     };
-    checkpointQueue = checkpointQueue.then(() => writeJsonAtomic(statePath, snapshot));
-    return checkpointQueue;
+    return writeJsonAtomic(statePath, snapshot, { compact: true });
+  };
+
+  const scheduleCheckpoint = (): void => {
+    if (!checkpointEnabled) return;
+    checkpointDirty = true;
+    if (inFlightCheckpoint) return;
+    if (Date.now() - lastCheckpointAt < CHECKPOINT_INTERVAL_MS) return;
+    inFlightCheckpoint = writeCheckpointNow()
+      .catch(() => {})
+      .finally(() => {
+        inFlightCheckpoint = null;
+      });
+  };
+
+  const flushCheckpoint = async (): Promise<void> => {
+    if (inFlightCheckpoint) await inFlightCheckpoint;
+    if (checkpointEnabled && checkpointDirty && finished > 0 && finished < chunks.length) {
+      await writeCheckpointNow();
+    }
   };
 
   const metrics: ChunkMetric[] = new Array(chunks.length);
@@ -318,17 +343,28 @@ export async function translateFile(options: FileTranslateOptions): Promise<File
         };
         finished += 1;
         options.onProgress?.(finished, chunks.length);
-        await persistCheckpoint();
+        scheduleCheckpoint();
       },
       controller.signal,
-    ).catch((error) => {
+    ).catch(async (error) => {
       controller.abort();
+      await flushCheckpoint().catch(() => {});
       throw error;
     });
 
-    let output = translations.map((item) => item as string).join('');
+    if (inFlightCheckpoint) await inFlightCheckpoint;
+
+    const needsReview = Boolean(options.review ?? options.prefs.review ?? false);
+    const needsBilingual = Boolean(options.bilingual);
+    let output = translations.join('');
+    chunkHashes.length = 0;
+    if (!needsReview && !needsBilingual) {
+      chunks.length = 0;
+      translations.length = 0;
+    }
+
     let reviewed = false;
-    if (options.review ?? options.prefs.review ?? false) {
+    if (needsReview) {
       if (chunks.length <= 1) {
         info(options.io, '正在进行二次审校…');
         const review = await options.service.review(source, output, options.prefs, controller.signal);
@@ -346,8 +382,7 @@ export async function translateFile(options: FileTranslateOptions): Promise<File
             const review = await options.service.review(sourceChunk, translatedChunk, options.prefs, controller.signal);
             for (const warning of review.warnings) warn(options.io, `分片 ${index + 1} 审校：${warning}`);
             // Ensure review did not accidentally drop any protected spans belonging to this chunk.
-            const expectedSpans = protectedContent
-              .missingTokens('', chunk);
+            const expectedSpans = protectedContent.missingTokens('', chunk);
             const lostSpan = expectedSpans.find((span) => !review.text.includes(span));
             if (lostSpan) {
               warn(options.io, `分片 ${index + 1} 审校丢失受保护内容（${lostSpan.slice(0, 32)}），已保留初译结果`);
@@ -374,7 +409,7 @@ export async function translateFile(options: FileTranslateOptions): Promise<File
       reviewed,
     });
 
-    const finalText = options.bilingual
+    const finalText = needsBilingual
       ? formatBilingualDocument(
           source,
           output,
@@ -391,7 +426,9 @@ export async function translateFile(options: FileTranslateOptions): Promise<File
       reportPath = path.resolve(options.reportPath);
       await writeJsonAtomic(reportPath, report);
     }
-    await rm(statePath, { force: true }).catch(() => {});
+    if (checkpointEnabled) {
+      await rm(statePath, { force: true }).catch(() => {});
+    }
     return { inputPath, outputPath, report, reportPath };
   } finally {
     options.signal?.removeEventListener('abort', onAbort);

@@ -174,6 +174,31 @@ describe('translateFile', () => {
     }
   });
 
+  it('skips creating a checkpoint file on single-chunk failures', async () => {
+    const tmp = await makeTmpDir();
+    try {
+      const inputPath = await makeInput(tmp.dir, 'Short single chunk');
+      const outputPath = path.join(tmp.dir, 'single.zh.txt');
+      const failing = vi.fn(async () => {
+        throw new Error('single chunk error');
+      });
+      const service = { translate: failing, review: vi.fn() } as unknown as TranslationService;
+      const { io } = makeIo();
+      await expect(
+        translateFile({
+          inputPath,
+          outputPath,
+          prefs: { ...DEFAULT_PREFERENCES, model: 'test/model' },
+          service,
+          io,
+        }),
+      ).rejects.toThrow('single chunk error');
+      await expect(stat(`${outputPath}.fy-state.json`)).rejects.toThrow();
+    } finally {
+      await tmp.cleanup();
+    }
+  });
+
   it('refuses to overwrite an existing output unless explicitly confirmed', async () => {
     const tmp = await makeTmpDir();
     try {
