@@ -1,4 +1,4 @@
-import { search } from '@inquirer/prompts';
+import { search, select } from '@inquirer/prompts';
 import { FyError } from './errors.js';
 import {
   STATUS_LABELS,
@@ -12,6 +12,7 @@ import {
 } from './models.js';
 import type { ModelClient, ModelInfo } from './nvidia.js';
 import type { Preferences } from './config.js';
+import type { ReadyProviderCandidate } from './providers.js';
 import { dim, info, paint, success, warn, type IO } from './ui.js';
 
 export interface SelectorDeps {
@@ -26,10 +27,13 @@ export interface SelectorDeps {
   probeConcurrency?: number;
   probeTimeoutMs?: number;
   promptSearch?: (models: readonly ModelInfo[], records: Record<string, ProbeRecord>) => Promise<string | null>;
+  getQuickSwitchTargets?: () => ReadyProviderCandidate[];
+  onSwitchProvider?: (targetProviderId?: string) => Promise<boolean>;
 }
 
 export interface SelectOptions {
   refresh?: boolean;
+  query?: string;
   signal?: AbortSignal;
 }
 
@@ -131,11 +135,33 @@ export async function probeAndFilterModels(
   return result;
 }
 
+const SWITCH_PREFIX = '__switch__:';
+const ACTION_REFRESH = '__refresh__';
+const ACTION_PROVIDER = '__provider__';
+
 export async function selectModel(deps: SelectorDeps, options: SelectOptions = {}): Promise<string | null> {
   if (!deps.interactive) {
     throw new FyError('config', '当前不是交互式终端，无法打开模型选择器', {
       hint: '用 -m <模型ID> 指定模型，或在终端里直接运行 fy。',
     });
+  }
+
+  const query = options.query?.trim() ?? '';
+  const quickTargets = deps.getQuickSwitchTargets?.() ?? [];
+
+  // Direct cross-source shorthand like `/model hy` or `/model nvidia`.
+  if (query && deps.onSwitchProvider) {
+    const qLower = query.toLowerCase();
+    const matchedTarget = quickTargets.find(
+      (item) =>
+        item.provider.id === qLower ||
+        (item.provider.id === 'lmstudio' && ['hy', 'hymt', 'hy-mt', 'lms', 'local', '本地'].includes(qLower)) ||
+        item.badge.toLowerCase().includes(qLower),
+    );
+    if (matchedTarget && !deps.catalog.current().some((m) => m.id.toLowerCase().includes(qLower))) {
+      const switched = await deps.onSwitchProvider(matchedTarget.provider.id);
+      return switched ? deps.prefs.model : null;
+    }
   }
 
   if (options.refresh || deps.catalog.current().length === 0) {
@@ -145,31 +171,110 @@ export async function selectModel(deps: SelectorDeps, options: SelectOptions = {
   const models = deps.catalog.current();
   if (models.length === 0) {
     throw new FyError('model', '当前没有可连通的模型', {
-      hint: '运行 /model refresh 重新检测模型连通性，或检查网络与密钥配置。',
+      hint: '运行 /model refresh 重新检测模型连通性，或运行 /provider 切换供应商。',
     });
   }
 
   const records = await deps.probes.all();
   const ordered = sortByLatency(models, records);
-  dim(deps.io, `当前会话保留 ${ordered.length} 个可连通模型（按延迟从低到高排序）`);
+
+  // Direct keyword match fast path: `/model qwen` switches immediately if uniquely matched.
+  let displayModels = ordered;
+  if (query) {
+    const matched = searchModels(ordered, query);
+    if (matched.length === 0) {
+      warn(deps.io, `当前供应商下未找到匹配「${query}」的可连通模型。`);
+      dim(deps.io, '可输入 /model 查看统一列表，或 /model refresh 探测全部模型。');
+      return null;
+    }
+    if (matched.length === 1 && matched[0]) {
+      const targetId = matched[0].id;
+      deps.prefs.model = targetId;
+      await deps.savePrefs(deps.prefs);
+      const record = records[targetId];
+      const latency = record?.latencyMs !== undefined ? `（${record.latencyMs}ms）` : '';
+      success(deps.io, `已切换模型：${targetId}${latency}`);
+      return targetId;
+    }
+    displayModels = matched;
+    dim(deps.io, `找到 ${matched.length} 个匹配「${query}」的模型，请选择：`);
+  } else {
+    dim(deps.io, `当前供应商可连通模型 ${ordered.length} 个（↑↓ 选择，回车一步切换）`);
+  }
 
   let selected: string | null;
   if (deps.promptSearch) {
-    selected = await deps.promptSearch(ordered, records);
+    selected = await deps.promptSearch(displayModels, records);
   } else {
+    const quickChoices = query
+      ? []
+      : [
+          ...quickTargets.map((item) => ({
+            name: `${item.badge}（${item.summary}）`,
+            value: `${SWITCH_PREFIX}${item.provider.id}`,
+            description: '一键跨源切换，免重复输入密钥',
+          })),
+          {
+            name: '↻ 刷新并探测当前供应商全部模型',
+            value: ACTION_REFRESH,
+            description: '等同于 /model refresh',
+          },
+          ...(deps.onSwitchProvider
+            ? [
+                {
+                  name: '⚙ 切换或自定义其他供应商…',
+                  value: ACTION_PROVIDER,
+                  description: '等同于 /provider',
+                },
+              ]
+            : []),
+        ];
+
+    const modelChoices = displayModels.map((model) => {
+      const activeMark = model.id === deps.prefs.model ? '● ' : '  ';
+      return {
+        name: `${activeMark}${model.id}  [${describeRecord(records[model.id])}]`,
+        value: model.id,
+        description: `${model.ownedBy ?? 'unknown'} · ${describeRecord(records[model.id])}`,
+      };
+    });
+
+    const totalCount = modelChoices.length + quickChoices.length;
     try {
-      selected = await search<string>({
-        message: '选择本次会话可连通模型（可输入模型 ID 或提供方筛选）',
-        pageSize: 15,
-        source: (term) => {
-          const filtered = term && term.trim() ? searchModels(ordered, term) : ordered;
-          return filtered.slice(0, 200).map((model) => ({
-            name: model.id,
-            value: model.id,
-            description: `${model.ownedBy ?? 'unknown'} · ${describeRecord(records[model.id])}`,
-          }));
-        },
-      });
+      if (totalCount <= 15) {
+        selected = await select<string>({
+          message: '选择翻译模型或切换引擎（↑↓ 选择，回车确认）',
+          default: deps.prefs.model ?? displayModels[0]?.id,
+          pageSize: 15,
+          choices: [...modelChoices, ...quickChoices],
+        });
+      } else {
+        selected = await search<string>({
+          message: '选择翻译模型或输入关键词筛选（清空输入可看快捷跨源切换）',
+          pageSize: 15,
+          source: (term) => {
+            const cleanedTerm = (term ?? '').trim();
+            if (!cleanedTerm) {
+              return [...quickChoices, ...modelChoices.slice(0, 180)];
+            }
+            const lower = cleanedTerm.toLowerCase();
+            const matchedQuick = quickChoices.filter(
+              (c) => c.name.toLowerCase().includes(lower) || c.value.toLowerCase().includes(lower),
+            );
+            const filtered = searchModels(displayModels, cleanedTerm)
+              .slice(0, 180)
+              .map((model) => {
+                const activeMark = model.id === deps.prefs.model ? '● ' : '  ';
+                return {
+                  name: `${activeMark}${model.id}  [${describeRecord(records[model.id])}]`,
+                  value: model.id,
+                  description: `${model.ownedBy ?? 'unknown'} · ${describeRecord(records[model.id])}`,
+                };
+              });
+            return [...matchedQuick, ...filtered];
+          },
+        });
+      }
     } catch {
       return null;
     }
@@ -177,12 +282,24 @@ export async function selectModel(deps: SelectorDeps, options: SelectOptions = {
 
   if (!selected) return null;
 
+  if (selected === ACTION_REFRESH) {
+    return await selectModel(deps, { refresh: true, signal: options.signal });
+  }
+  if (selected === ACTION_PROVIDER && deps.onSwitchProvider) {
+    const switched = await deps.onSwitchProvider(undefined);
+    return switched ? deps.prefs.model : null;
+  }
+  if (selected.startsWith(SWITCH_PREFIX) && deps.onSwitchProvider) {
+    const targetId = selected.slice(SWITCH_PREFIX.length);
+    const switched = await deps.onSwitchProvider(targetId);
+    return switched ? deps.prefs.model : null;
+  }
+
   deps.prefs.model = selected;
   await deps.savePrefs(deps.prefs);
   const record = records[selected];
   const latency = record?.latencyMs !== undefined ? `（${record.latencyMs}ms）` : '';
   success(deps.io, `已切换模型：${selected}${latency}`);
-  dim(deps.io, paint(deps.io, 'dim', '列表中仅包含本次启动/刷新时验证可连通的模型。'));
   return selected;
 }
 

@@ -247,4 +247,20 @@ describe('/to, /lang and /swap', () => {
     await handleSlashCommand('/context on', ctx);
     expect(session.prefs.contextWindow).toBe(true);
   });
+
+  it('supports one-line /hy, /nvidia, /provider <name> and /model <query> shortcuts', async () => {
+    const switchProvider = vi.fn(async (_targetId?: string) => true);
+    const selectModel = vi.fn(async () => 'qwen/qwen2.5');
+    const { ctx } = makeContext({ switchProvider, selectModel });
+
+    await handleSlashCommand('/hy', ctx);
+    await handleSlashCommand('/nvidia', ctx);
+    await handleSlashCommand('/provider deepseek', ctx);
+    await handleSlashCommand('/model qwen', ctx);
+
+    expect(switchProvider).toHaveBeenNthCalledWith(1, 'lmstudio');
+    expect(switchProvider).toHaveBeenNthCalledWith(2, 'nvidia');
+    expect(switchProvider).toHaveBeenNthCalledWith(3, 'deepseek');
+    expect(selectModel).toHaveBeenCalledWith({ query: 'qwen' });
+  });
 });

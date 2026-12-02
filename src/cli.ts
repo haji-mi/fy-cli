@@ -16,6 +16,7 @@ import { mergeStyle, routeIntent } from './intent.js';
 import { findLanguage, formatDirectionDescription, languageLabel } from './languages.js';
 import {
   ensureLmStudioBridge,
+  findLmsExecutable,
   type LmStudioBridgeOptions,
   type LmStudioBridgeResult,
 } from './localBridge.js';
@@ -29,8 +30,12 @@ import {
 } from './models.js';
 import { NvidiaClient, type FetchLike, type ModelClient } from './nvidia.js';
 import {
+  discoverReadyProviders,
   promptProviderConfig,
+  promptQuickLaunch,
   resolveProviderConfig,
+  resolveQuickProvider,
+  type ReadyProviderCandidate,
   type ResolvedProvider,
 } from './providers.js';
 import { formatQualitySummary } from './quality.js';
@@ -53,8 +58,22 @@ export interface CliDeps {
   stdin: Readable & { isTTY?: boolean };
   fetchImpl?: FetchLike;
   interactiveOverride?: boolean;
-  selectModelImpl?: (deps: SelectorDeps, options?: { refresh?: boolean }) => Promise<string | null>;
-  promptProviderImpl?: (io: IO, options?: { headingText?: string }) => Promise<ResolvedProvider | null>;
+  selectModelImpl?: (deps: SelectorDeps, options?: { refresh?: boolean; query?: string }) => Promise<string | null>;
+  promptProviderImpl?: (
+    io: IO,
+    options?: {
+      headingText?: string;
+      env?: NodeJS.ProcessEnv;
+      sessionKeys?: Readonly<Record<string, string>>;
+      preselectedId?: string;
+    },
+  ) => Promise<ResolvedProvider | null>;
+  promptQuickLaunchImpl?: (
+    io: IO,
+    candidates: readonly ReadyProviderCandidate[],
+    options?: { env?: NodeJS.ProcessEnv; sessionKeys?: Readonly<Record<string, string>> },
+  ) => Promise<ResolvedProvider | null>;
+  detectLocalLmsImpl?: () => boolean;
   chooseTargetLanguage?: (current: string) => Promise<string>;
   probeConcurrency?: number;
   probeTimeoutMs?: number;
@@ -571,14 +590,54 @@ export async function main(deps: CliDeps): Promise<number> {
     await clearPersistedState();
 
     const promptProviderFn = deps.promptProviderImpl ?? promptProviderConfig;
+    const promptQuickLaunchFn = deps.promptQuickLaunchImpl ?? promptQuickLaunch;
+    const sessionKeys: Record<string, string> = {};
+    const rememberProviderKey = (provider: ResolvedProvider | null): void => {
+      if (provider?.apiKey) {
+        registerSecret(provider.apiKey);
+        sessionKeys[provider.id] = provider.apiKey;
+      }
+    };
+    rememberProviderKey(activeProvider);
+
+    const hasLocalLmStudio = deps.detectLocalLmsImpl
+      ? deps.detectLocalLmsImpl()
+      : !deps.fetchImpl && Boolean(findLmsExecutable(deps.env));
+    const hasExplicitProviderSelection = Boolean(
+      options.hy ||
+        options.provider ||
+        options.baseUrl ||
+        options.apiKey ||
+        deps.env.FY_PROVIDER ||
+        deps.env.FY_BASE_URL ||
+        deps.env.FY_CLI_BASE_URL ||
+        deps.env.FY_API_KEY,
+    );
+
+    if (!hasExplicitProviderSelection) {
+      const readyCandidates = discoverReadyProviders(deps.env, {
+        hasLocalLmStudio,
+        sessionKeys,
+      });
+      if (readyCandidates.length >= 2 || (readyCandidates.length === 1 && !activeProvider)) {
+        activeProvider = await promptQuickLaunchFn(io, readyCandidates, { env: deps.env, sessionKeys });
+        if (!activeProvider) {
+          throw new FyError('config', '未完成供应商配置', {
+            hint: '重新运行 fy 选择翻译引擎，或直接用 fy --hy 启动本地 HY-MT。',
+          });
+        }
+        rememberProviderKey(activeProvider);
+      }
+    }
+
     if (!activeProvider) {
-      activeProvider = await promptProviderFn(io);
+      activeProvider = await promptProviderFn(io, { env: deps.env, sessionKeys });
       if (!activeProvider) {
         throw new FyError('config', '未完成供应商配置', {
           hint: '重新运行 fy 选择或自定义供应商，或先设置环境变量（如 NVIDIA_API_KEY / DEEPSEEK_API_KEY / FY_BASE_URL + FY_API_KEY）。',
         });
       }
-      if (activeProvider.apiKey) registerSecret(activeProvider.apiKey);
+      rememberProviderKey(activeProvider);
     }
 
     let resolvedExplicitModel = explicitModel;
@@ -687,6 +746,78 @@ export async function main(deps: CliDeps): Promise<number> {
 
     const selectModelFn = deps.selectModelImpl ?? selectModel;
     const session = new Session(prefs);
+
+    const switchToProvider = async (targetId?: string): Promise<boolean> => {
+      let nextProvider: ResolvedProvider | null = null;
+      if (targetId) {
+        const quick = resolveQuickProvider(targetId, deps.env, sessionKeys);
+        if (quick.resolved) {
+          nextProvider = quick.resolved;
+        } else {
+          nextProvider = await promptProviderFn(io, {
+            headingText: `fy · 配置 ${quick.preset.name}`,
+            preselectedId: quick.preset.id,
+            env: deps.env,
+            sessionKeys,
+          });
+        }
+      } else {
+        nextProvider = await promptProviderFn(io, {
+          headingText: 'fy · 切换或自定义模型供应商',
+          env: deps.env,
+          sessionKeys,
+        });
+      }
+      if (!nextProvider) {
+        dim(io, '已取消切换供应商。');
+        return false;
+      }
+      rememberProviderKey(nextProvider);
+      const prevProvider = currentProvider;
+      const prevClients = clients;
+      const prevModels = catalog.current();
+      const prevRecords = await probes.all();
+
+      let bridgedNext = nextProvider;
+      let bridgedModel: string | null = null;
+      try {
+        if (nextProvider.id === 'lmstudio') {
+          const bridged = await bridgeProviderIfNeeded(nextProvider, null, false);
+          bridgedNext = bridged.provider;
+          bridgedModel = bridged.modelId;
+        }
+        currentProvider = bridgedNext;
+        clients = createClientsForProvider(bridgedNext, io, deps, timeoutMs, probeTimeoutMs);
+        const nextDiscovery = await runStartupProbe(bridgedModel);
+        if (nextDiscovery.reachable.length === 0) {
+          warn(io, `未从 ${bridgedNext.name} 检测到可连通模型，已保持原供应商（${prevProvider.name}）。`);
+          currentProvider = prevProvider;
+          clients = prevClients;
+          catalog.setModels(prevModels);
+          await probes.replaceAll(prevRecords);
+          return false;
+        }
+        const fastest = nextDiscovery.reachable[0]?.model.id ?? null;
+        session.prefs.model = fastest;
+        success(io, `已切换供应商为 ${bridgedNext.name}，当前模型：${fastest ?? '未选择'}`);
+        return true;
+      } catch (error) {
+        currentProvider = prevProvider;
+        clients = prevClients;
+        catalog.setModels(prevModels);
+        await probes.replaceAll(prevRecords);
+        reportError(io, error, secrets);
+        warn(io, `切换供应商失败，已恢复原供应商（${prevProvider.name}）。`);
+        return false;
+      }
+    };
+
+    selectorDeps.getQuickSwitchTargets = () =>
+      discoverReadyProviders(deps.env, { hasLocalLmStudio, sessionKeys }).filter(
+        (candidate) => candidate.provider.id !== currentProvider.id,
+      );
+    selectorDeps.onSwitchProvider = switchToProvider;
+
     const commands: CommandContext = {
       io,
       session,
@@ -702,51 +833,7 @@ export async function main(deps: CliDeps): Promise<number> {
         hasKey: Boolean(currentProvider.apiKey),
         requiresKey: currentProvider.requiresKey,
       }),
-      switchProvider: async () => {
-        const nextProvider = await promptProviderFn(io, { headingText: 'fy · 切换或自定义模型供应商' });
-        if (!nextProvider) {
-          dim(io, '已取消切换供应商。');
-          return false;
-        }
-        if (nextProvider.apiKey) registerSecret(nextProvider.apiKey);
-        const prevProvider = currentProvider;
-        const prevClients = clients;
-        const prevModels = catalog.current();
-        const prevRecords = await probes.all();
-
-        let bridgedNext = nextProvider;
-        let bridgedModel: string | null = null;
-        try {
-          if (nextProvider.id === 'lmstudio') {
-            const bridged = await bridgeProviderIfNeeded(nextProvider, null, false);
-            bridgedNext = bridged.provider;
-            bridgedModel = bridged.modelId;
-          }
-          currentProvider = bridgedNext;
-          clients = createClientsForProvider(bridgedNext, io, deps, timeoutMs, probeTimeoutMs);
-          const nextDiscovery = await runStartupProbe(bridgedModel);
-          if (nextDiscovery.reachable.length === 0) {
-            warn(io, `未从 ${bridgedNext.name} 检测到可连通模型，已保持原供应商（${prevProvider.name}）。`);
-            currentProvider = prevProvider;
-            clients = prevClients;
-            catalog.setModels(prevModels);
-            await probes.replaceAll(prevRecords);
-            return false;
-          }
-          const fastest = nextDiscovery.reachable[0]?.model.id ?? null;
-          session.prefs.model = fastest;
-          success(io, `已切换供应商为 ${bridgedNext.name}，当前模型：${fastest ?? '未选择'}`);
-          return true;
-        } catch (error) {
-          currentProvider = prevProvider;
-          clients = prevClients;
-          catalog.setModels(prevModels);
-          await probes.replaceAll(prevRecords);
-          reportError(io, error, secrets);
-          warn(io, `切换供应商失败，已恢复原供应商（${prevProvider.name}）。`);
-          return false;
-        }
-      },
+      switchProvider: switchToProvider,
       savePrefs,
       writeClipboard: deps.writeClipboardImpl ?? writeClipboard,
     };

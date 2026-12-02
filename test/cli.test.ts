@@ -42,6 +42,8 @@ interface RunOptions {
   readClipboardImpl?: () => Promise<string>;
   writeClipboardImpl?: (text: string) => Promise<void>;
   ensureLmStudioImpl?: CliDeps['ensureLmStudioImpl'];
+  promptQuickLaunchImpl?: CliDeps['promptQuickLaunchImpl'];
+  detectLocalLmsImpl?: CliDeps['detectLocalLmsImpl'];
 }
 
 async function run(args: string[], options: RunOptions = {}) {
@@ -68,6 +70,8 @@ async function run(args: string[], options: RunOptions = {}) {
     readClipboardImpl: options.readClipboardImpl,
     writeClipboardImpl: options.writeClipboardImpl,
     ensureLmStudioImpl: options.ensureLmStudioImpl,
+    promptQuickLaunchImpl: options.promptQuickLaunchImpl,
+    detectLocalLmsImpl: options.detectLocalLmsImpl,
   });
   if (options.stdinLines) {
     for (const line of options.stdinLines) {
@@ -800,5 +804,52 @@ describe('interactive fresh startup & model connectivity probing', () => {
     });
     expect(authFail.code).toBe(3);
     expect(authFail.err).not.toContain(KEY);
+  });
+
+  it('shows quick-launch menu when both local LM Studio and cloud key are available, and switches via /nvidia without re-prompting key', async () => {
+    let quickLaunchCount = 0;
+    let promptProviderCount = 0;
+    const seenUrls: string[] = [];
+
+    const result = await run([], {
+      tty: true,
+      interactiveOverride: true,
+      detectLocalLmsImpl: () => true,
+      promptQuickLaunchImpl: async (_io, candidates) => {
+        quickLaunchCount += 1;
+        // Default first choice is local LM Studio; second is NVIDIA
+        expect(candidates.map((c) => c.provider.id)).toEqual(['lmstudio', 'nvidia']);
+        return candidates[0]?.provider ?? null;
+      },
+      promptProviderImpl: async () => {
+        promptProviderCount += 1;
+        return null;
+      },
+      ensureLmStudioImpl: async () => ({
+        baseUrl: 'http://127.0.0.1:1235/v1',
+        modelId: 'hy-mt3-1.8b',
+        autoStarted: false,
+        autoLoaded: false,
+      }),
+      stdinLines: ['/nvidia', '/hy', '/exit'],
+      fetchImpl: async (url, init) => {
+        seenUrls.push(url);
+        if (url.endsWith('/models')) {
+          return modelsResponse(url.includes('nvidia') ? ['qwen/qwen2.5-32b'] : ['hy-mt3-1.8b']);
+        }
+        const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
+        const text = body.messages.map((m) => m.content).join('\n');
+        if (text.includes('今天天气很好')) return chatResponse('The weather is nice today.');
+        return chatResponse('今天天气很好，我想喝一杯茶。');
+      },
+    });
+
+    expect(result.code).toBe(0);
+    expect(quickLaunchCount).toBe(1);
+    expect(promptProviderCount).toBe(0); // Never re-prompted for API key when switching /nvidia <-> /hy!
+    expect(seenUrls.some((u) => u.startsWith('http://127.0.0.1:1235/v1'))).toBe(true);
+    expect(seenUrls.some((u) => u.startsWith('https://integrate.api.nvidia.com/v1'))).toBe(true);
+    expect(result.err).toContain('已切换供应商为 NVIDIA Build');
+    expect(result.err).toContain('已切换供应商为 LM Studio');
   });
 });

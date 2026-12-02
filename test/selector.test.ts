@@ -135,4 +135,44 @@ describe('probeAndFilterModels & selectModel', () => {
     expect(await probes.get('m/a')).toBeNull();
     expect(stderr.text()).toContain('已从本次可连通列表移除');
   });
+
+  it('switches immediately on unique /model <query> match and delegates cross-source /model hy', async () => {
+    const switchedTo: (string | undefined)[] = [];
+    const { deps, prefs } = makeDeps(
+      async (url) => {
+        if (url.endsWith('/models')) return modelsResponse(['qwen/qwen2.5-32b', 'deepseek/deepseek-v3']);
+        return chatResponse('今天天气很好。');
+      },
+      {
+        getQuickSwitchTargets: () => [
+          {
+            provider: {
+              id: 'lmstudio',
+              name: 'LM Studio',
+              baseUrl: 'http://127.0.0.1:1235/v1',
+              apiKey: '',
+              requiresKey: false,
+              envKey: 'LMSTUDIO_API_KEY',
+            },
+            badge: '⚡ 本地离线 · hy-mt3-1.8b',
+            summary: 'LM Studio',
+          },
+        ],
+        onSwitchProvider: async (targetId) => {
+          switchedTo.push(targetId);
+          prefs.model = 'hy-mt3-1.8b';
+          return true;
+        },
+      },
+    );
+
+    await probeAndFilterModels(deps);
+    const chosen = await selectModel(deps, { query: 'qwen' });
+    expect(chosen).toBe('qwen/qwen2.5-32b');
+    expect(prefs.model).toBe('qwen/qwen2.5-32b');
+
+    const hyChosen = await selectModel(deps, { query: 'hy' });
+    expect(switchedTo).toEqual(['lmstudio']);
+    expect(hyChosen).toBe('hy-mt3-1.8b');
+  });
 });

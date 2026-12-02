@@ -26,11 +26,11 @@ export interface CommandContext {
   session: Session;
   catalog: ModelCatalog;
   probes: ProbeStore;
-  selectModel: (options?: { refresh?: boolean }) => Promise<string | null>;
+  selectModel: (options?: { refresh?: boolean; query?: string }) => Promise<string | null>;
   retestModel: () => Promise<unknown>;
   apiKeyPresent: boolean;
   getProvider?: () => ActiveProviderInfo;
-  switchProvider?: () => Promise<boolean>;
+  switchProvider?: (targetId?: string) => Promise<boolean>;
   savePrefs?: (prefs: Preferences) => Promise<void>;
   turnCtx?: TurnContext;
   writeClipboard?: (text: string) => Promise<void>;
@@ -58,10 +58,12 @@ const HELP_LINES = [
   '  /保留代码和变量名不翻译     添加保留规则',
   '',
   '系统命令：',
-  '  /provider         切换内置或自定义 OpenAI 兼容模型供应商（/provider list 查看列表）',
-  '  /model            从本次可连通模型中搜索并切换',
-  '  /model refresh    重新拉取并测试模型连通性（仅保留可连通模型）',
+  '  /model            统一选模面板（当前模型 + 一键跨源切本地 HY-MT / 云端）',
+  '  /model <关键词>    按关键词直接切换模型（如 /model qwen、/model hy）',
+  '  /model refresh    重新拉取并测试当前供应商全部模型',
   '  /model test       重新测试当前模型连通性',
+  '  /hy (或 /local)   一键秒切本地 LM Studio / HY-MT 离线翻译模型',
+  '  /provider [名称]  切换供应商（如 /provider nvidia，复用已有 Key 免重输；/provider list 查看列表）',
   '  /preset           列出文体预设',
   '  /preset <名称>    应用文体预设',
   '  /preset save <名称> 将当前文体保存为本次会话预设',
@@ -321,8 +323,41 @@ export async function handleSlashCommand(
         await ctx.retestModel();
         return { exit: false };
       }
-      const selected = await ctx.selectModel({ refresh: arg === 'refresh' });
+      if (arg === 'refresh') {
+        const selected = await ctx.selectModel({ refresh: true });
+        if (!selected) dim(ctx.io, '未更改模型。');
+        return { exit: false };
+      }
+      const query = rest.join(' ').trim();
+      const selected = await ctx.selectModel(query ? { query } : { refresh: false });
       if (!selected) dim(ctx.io, '未更改模型。');
+      return { exit: false };
+    }
+
+    case '/hy':
+    case '/hymt':
+    case '/local':
+    case '/lms':
+    case '/lmstudio': {
+      if (!ctx.switchProvider) {
+        warn(ctx.io, '当前上下文不支持交互切换供应商。');
+        return { exit: false };
+      }
+      await ctx.switchProvider('lmstudio');
+      return { exit: false };
+    }
+
+    case '/nvidia':
+    case '/deepseek':
+    case '/openai':
+    case '/siliconflow':
+    case '/openrouter':
+    case '/ollama': {
+      if (!ctx.switchProvider) {
+        warn(ctx.io, '当前上下文不支持交互切换供应商。');
+        return { exit: false };
+      }
+      await ctx.switchProvider(command.slice(1));
       return { exit: false };
     }
 
@@ -334,14 +369,14 @@ export async function handleSlashCommand(
           const urlPart = preset.baseUrl ? preset.baseUrl : '自定义 Base URL';
           info(ctx.io, `  ${preset.id.padEnd(12)} ${preset.name} · ${urlPart} · 环境变量 ${preset.envKey}`);
         }
-        dim(ctx.io, '直接输入 /provider 可在当前会话中交互切换或自定义供应商。');
+        dim(ctx.io, '直接输入 /provider 或 /provider <名称>（如 /provider nvidia、/hy）可一步切换。');
         return { exit: false };
       }
       if (!ctx.switchProvider) {
         warn(ctx.io, '当前上下文不支持交互切换供应商。');
         return { exit: false };
       }
-      await ctx.switchProvider();
+      await ctx.switchProvider(arg || undefined);
       return { exit: false };
     }
 
