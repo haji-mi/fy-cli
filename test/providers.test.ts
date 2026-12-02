@@ -107,4 +107,63 @@ describe('resolveProviderConfig', () => {
     expect(dsMissing.preset.id).toBe('deepseek');
     expect(dsMissing.resolved).toBeNull();
   });
+
+  it('resolves all local inference kernels and aliases without API keys and honours OLLAMA_HOST / FY_LOCAL_URL', () => {
+    expect(resolveProviderConfig({ provider: 'llama.cpp' }, {})).toMatchObject({
+      id: 'llamacpp',
+      baseUrl: 'http://127.0.0.1:8080/v1',
+      requiresKey: false,
+    });
+    expect(resolveProviderConfig({ provider: 'vllm' }, {})).toMatchObject({
+      id: 'vllm',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      requiresKey: false,
+    });
+    expect(resolveProviderConfig({ provider: 'localai' }, {})).toMatchObject({
+      id: 'vllm',
+      baseUrl: 'http://127.0.0.1:8000/v1',
+      requiresKey: false,
+    });
+    expect(resolveProviderConfig({ provider: 'sglang' }, {})).toMatchObject({
+      id: 'sglang',
+      baseUrl: 'http://127.0.0.1:30000/v1',
+      requiresKey: false,
+    });
+    expect(resolveProviderConfig({ provider: 'jan' }, {})?.baseUrl).toBe('http://127.0.0.1:1337/v1');
+    expect(resolveProviderConfig({ provider: 'tabbyapi' }, {})?.baseUrl).toBe('http://127.0.0.1:5000/v1');
+    expect(resolveProviderConfig({ provider: 'xinference' }, {})?.baseUrl).toBe('http://127.0.0.1:9997/v1');
+
+    expect(resolveProviderConfig({ provider: 'ollama' }, { OLLAMA_HOST: '0.0.0.0:11435' })?.baseUrl).toBe(
+      'http://127.0.0.1:11435/v1',
+    );
+    expect(resolveProviderConfig({ provider: 'local' }, { FY_LOCAL_URL: 'http://127.0.0.1:9090/v1' })?.baseUrl).toBe(
+      'http://127.0.0.1:9090/v1',
+    );
+  });
+
+  it('surfaces multiple running local kernels individually in discoverReadyProviders', () => {
+    const ready = discoverReadyProviders(
+      { NVIDIA_API_KEY: 'nvapi-123' },
+      {
+        runningLocalServers: [
+          {
+            kernel: 'llamacpp',
+            kernelLabel: 'llama.cpp',
+            baseUrl: 'http://127.0.0.1:8080/v1',
+            models: ['Hy-MT3-1.8B-Q8_0.gguf'],
+          },
+          {
+            kernel: 'ollama',
+            kernelLabel: 'Ollama',
+            baseUrl: 'http://127.0.0.1:11434/v1',
+            models: ['qwen2.5:7b'],
+          },
+        ],
+      },
+    );
+    expect(ready.map((c) => c.provider.id)).toEqual(['llamacpp', 'ollama', 'nvidia']);
+    expect(ready[0]?.badge).toContain('llama.cpp');
+    expect(ready[0]?.badge).toContain('Hy-MT3-1.8B-Q8_0.gguf');
+    expect(ready[1]?.badge).toContain('Ollama');
+  });
 });

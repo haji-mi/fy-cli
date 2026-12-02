@@ -263,4 +263,27 @@ describe('/to, /lang and /swap', () => {
     expect(switchProvider).toHaveBeenNthCalledWith(3, 'deepseek');
     expect(selectModel).toHaveBeenCalledWith({ query: 'qwen' });
   });
+
+  it('dispatches /local, /llamacpp, /lmstudio, /ollama, /vllm and /sglang to switchProvider', async () => {
+    const switchProvider = vi.fn(async (_targetId?: string) => true);
+    const { ctx } = makeContext({ switchProvider });
+
+    await handleSlashCommand('/local', ctx);
+    await handleSlashCommand('/llamacpp', ctx);
+    await handleSlashCommand('/llama', ctx);
+    await handleSlashCommand('/lmstudio', ctx);
+    await handleSlashCommand('/ollama', ctx);
+    await handleSlashCommand('/vllm', ctx);
+    await handleSlashCommand('/sglang', ctx);
+
+    expect(switchProvider.mock.calls.map((c) => c[0])).toEqual([
+      'local',
+      'llamacpp',
+      'llamacpp',
+      'lmstudio',
+      'ollama',
+      'vllm',
+      'sglang',
+    ]);
+  });
 });

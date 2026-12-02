@@ -42,8 +42,10 @@ interface RunOptions {
   readClipboardImpl?: () => Promise<string>;
   writeClipboardImpl?: (text: string) => Promise<void>;
   ensureLmStudioImpl?: CliDeps['ensureLmStudioImpl'];
+  ensureLocalBridgeImpl?: CliDeps['ensureLocalBridgeImpl'];
   promptQuickLaunchImpl?: CliDeps['promptQuickLaunchImpl'];
   detectLocalLmsImpl?: CliDeps['detectLocalLmsImpl'];
+  detectLocalServersImpl?: CliDeps['detectLocalServersImpl'];
 }
 
 async function run(args: string[], options: RunOptions = {}) {
@@ -70,8 +72,10 @@ async function run(args: string[], options: RunOptions = {}) {
     readClipboardImpl: options.readClipboardImpl,
     writeClipboardImpl: options.writeClipboardImpl,
     ensureLmStudioImpl: options.ensureLmStudioImpl,
+    ensureLocalBridgeImpl: options.ensureLocalBridgeImpl,
     promptQuickLaunchImpl: options.promptQuickLaunchImpl,
     detectLocalLmsImpl: options.detectLocalLmsImpl,
+    detectLocalServersImpl: options.detectLocalServersImpl,
   });
   if (options.stdinLines) {
     for (const line of options.stdinLines) {
@@ -194,6 +198,60 @@ describe('missing configuration & custom providers', () => {
     expect(result.out).toBe('你好\n');
     expect(seenUrl).toBe('http://127.0.0.1:1235/v1/chat/completions');
     expect(seenModel).toBe('hy-mt3-1.8b');
+  });
+
+  it('adapts running llama.cpp via --local and cleans up managed --gguf llama-server on exit', async () => {
+    let seenUrl = '';
+    let seenModel = '';
+    const localResult = await run(['--local', '-p', 'Hello'], {
+      env: { NVIDIA_API_KEY: undefined },
+      ensureLocalBridgeImpl: async (opts) => {
+        expect(opts.kernel).toBe('local');
+        return {
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          modelId: 'Hy-MT3-1.8B-Q8_0.gguf',
+          kernel: 'llamacpp',
+          kernelLabel: 'llama.cpp',
+          autoStarted: false,
+          autoLoaded: false,
+        };
+      },
+      fetchImpl: async (url, init) => {
+        seenUrl = url;
+        seenModel = (JSON.parse(String(init.body)) as { model: string }).model;
+        return chatResponse('你好');
+      },
+    });
+    expect(localResult.code).toBe(0);
+    expect(localResult.out).toBe('你好\n');
+    expect(seenUrl).toBe('http://127.0.0.1:8080/v1/chat/completions');
+    expect(seenModel).toBe('Hy-MT3-1.8B-Q8_0.gguf');
+
+    let cleanedUp = false;
+    let passedGguf = '';
+    const ggufResult = await run(['--gguf', 'D:\\Model\\Hy-MT3-1.8B-Q8_0.gguf', '-p', 'Good morning'], {
+      env: { NVIDIA_API_KEY: undefined },
+      ensureLocalBridgeImpl: async (opts) => {
+        expect(opts.kernel).toBe('llamacpp');
+        passedGguf = opts.ggufPath ?? '';
+        return {
+          baseUrl: 'http://127.0.0.1:18080/v1',
+          modelId: 'Hy-MT3-1.8B-Q8_0.gguf',
+          kernel: 'llamacpp',
+          kernelLabel: 'llama.cpp',
+          autoStarted: true,
+          autoLoaded: true,
+          cleanup: async () => {
+            cleanedUp = true;
+          },
+        };
+      },
+      fetchImpl: async () => chatResponse('早上好'),
+    });
+    expect(ggufResult.code).toBe(0);
+    expect(ggufResult.out).toBe('早上好\n');
+    expect(passedGguf).toBe('D:\\Model\\Hy-MT3-1.8B-Q8_0.gguf');
+    expect(cleanedUp).toBe(true);
   });
 
   it('asks for a model in direct -p mode when -m is omitted even if legacy config exists', async () => {
@@ -853,5 +911,67 @@ describe('interactive fresh startup & model connectivity probing', () => {
     expect(seenUrls.some((u) => u.startsWith('https://integrate.api.nvidia.com/v1'))).toBe(true);
     expect(result.err).toContain('已切换供应商为 NVIDIA Build');
     expect(result.err).toContain('已切换供应商为 本地推理（LM Studio）');
+  });
+
+  it('lists multiple running local kernels in quick-launch and supports switching to /vllm and /llamacpp in-session', async () => {
+    const bridgedKernels: string[] = [];
+    const result = await run([], {
+      tty: true,
+      interactiveOverride: true,
+      detectLocalServersImpl: async () => [
+        {
+          kernel: 'llamacpp',
+          kernelLabel: 'llama.cpp',
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          models: ['Hy-MT3-1.8B-Q8_0.gguf'],
+        },
+        {
+          kernel: 'ollama',
+          kernelLabel: 'Ollama',
+          baseUrl: 'http://127.0.0.1:11434/v1',
+          models: ['qwen2.5:7b'],
+        },
+      ],
+      promptQuickLaunchImpl: async (_io, candidates) => {
+        expect(candidates.map((c) => c.provider.id)).toEqual(['llamacpp', 'ollama', 'nvidia']);
+        return candidates[0]?.provider ?? null;
+      },
+      ensureLocalBridgeImpl: async (opts) => {
+        bridgedKernels.push(opts.kernel);
+        if (opts.kernel === 'vllm') {
+          return {
+            baseUrl: 'http://127.0.0.1:8000/v1',
+            modelId: 'Qwen/Qwen2.5-14B-Instruct',
+            kernel: 'vllm',
+            kernelLabel: 'vLLM / LocalAI',
+            autoStarted: false,
+            autoLoaded: false,
+          };
+        }
+        return {
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          modelId: 'Hy-MT3-1.8B-Q8_0.gguf',
+          kernel: 'llamacpp',
+          kernelLabel: 'llama.cpp',
+          autoStarted: false,
+          autoLoaded: false,
+        };
+      },
+      stdinLines: ['/vllm', '/llamacpp', '/exit'],
+      fetchImpl: async (url, init) => {
+        if (url.endsWith('/models')) {
+          return modelsResponse(url.includes(':8000') ? ['Qwen/Qwen2.5-14B-Instruct'] : ['Hy-MT3-1.8B-Q8_0.gguf']);
+        }
+        const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
+        const text = body.messages.map((m) => m.content).join('\n');
+        if (text.includes('今天天气很好')) return chatResponse('The weather is nice today.');
+        return chatResponse('今天天气很好，我想喝一杯茶。');
+      },
+    });
+
+    expect(result.code).toBe(0);
+    expect(bridgedKernels).toEqual(['llamacpp', 'vllm', 'llamacpp']);
+    expect(result.err).toContain('vLLM / LocalAI');
+    expect(result.err).toContain('llama.cpp');
   });
 });
