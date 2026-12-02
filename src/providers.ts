@@ -274,28 +274,187 @@ export function formatEnvSetupHints(provider: ResolvedProvider): string[] {
   return lines;
 }
 
-export async function promptProviderConfig(
-  io: IO,
-  options: { headingText?: string } = {},
-): Promise<ResolvedProvider | null> {
-  heading(io, options.headingText ?? 'fy · 配置模型供应商（默认推荐 NVIDIA Build）');
-  dim(io, '默认推荐使用 NVIDIA Build / NIM（免费领取个人 Key：https://build.nvidia.com），也支持切换或自定义其他 OpenAI 兼容供应商。');
-  dim(io, '你的 API Key 仅在本次会话内存中生效，不会写入本地磁盘。');
+export interface ReadyProviderCandidate {
+  provider: ResolvedProvider;
+  badge: string;
+  summary: string;
+}
 
-  let presetId: string;
-  try {
-    presetId = await select<string>({
-      message: '请选择模型供应商（直接回车默认使用 NVIDIA Build / NIM）',
-      default: 'nvidia',
-      pageSize: 10,
-      choices: PROVIDER_PRESETS.map((preset) => ({
+/**
+ * Discovers all immediately usable providers on this machine without prompting for secrets:
+ * - Local LM Studio (when detected as installed/available)
+ * - Every built-in cloud provider whose environment variable (or in-session key) is already set
+ */
+export function discoverReadyProviders(
+  env: NodeJS.ProcessEnv,
+  options: {
+    hasLocalLmStudio?: boolean;
+    localModelHint?: string | null;
+    sessionKeys?: Readonly<Record<string, string>>;
+  } = {},
+): ReadyProviderCandidate[] {
+  const ready: ReadyProviderCandidate[] = [];
+
+  if (options.hasLocalLmStudio) {
+    const lmsPreset = findProviderPreset('lmstudio') as ProviderPreset;
+    const modelLabel = options.localModelHint?.trim() || 'HY-MT / 本地 GGUF';
+    ready.push({
+      provider: {
+        id: lmsPreset.id,
+        name: lmsPreset.name,
+        baseUrl: lmsPreset.baseUrl,
+        apiKey: '',
+        requiresKey: false,
+        envKey: lmsPreset.envKey,
+      },
+      badge: `⚡ 本地离线 · ${modelLabel}`,
+      summary: 'LM Studio 自动桥接，免 Key 离线毫秒级响应',
+    });
+  }
+
+  for (const preset of PROVIDER_PRESETS) {
+    if (!preset.baseUrl || !preset.requiresKey) continue;
+    const key = firstNonEmpty(options.sessionKeys?.[preset.id], env[preset.envKey]);
+    if (!key) continue;
+    ready.push({
+      provider: {
+        id: preset.id,
         name: preset.name,
-        value: preset.id,
-        description: preset.description,
-      })),
+        baseUrl: preset.baseUrl,
+        apiKey: key,
+        requiresKey: true,
+        envKey: preset.envKey,
+      },
+      badge: `☁️ 云端 · ${preset.name.replace(/（默认推荐）/, '')}`,
+      summary: `已就绪（自动复用 ${preset.envKey}）`,
+    });
+  }
+
+  return ready;
+}
+
+/**
+ * Resolves a provider by name/alias using existing env/session credentials when available.
+ * Returns null if the provider requires a key that is not yet available (caller can then prompt).
+ */
+export function resolveQuickProvider(
+  name: string,
+  env: NodeJS.ProcessEnv,
+  sessionKeys: Readonly<Record<string, string>> = {},
+): { preset: ProviderPreset; resolved: ResolvedProvider | null } {
+  const preset = findProviderPreset(name);
+  if (!preset) {
+    const validIds = PROVIDER_PRESETS.map((p) => p.id).join(' / ');
+    throw new FyError('usage', `未知模型供应商：${name}`, {
+      hint: `可选供应商：${validIds}（本地 HY-MT 可用 hy / lmstudio）。`,
+    });
+  }
+  if (!preset.baseUrl) return { preset, resolved: null };
+  const apiKey = firstNonEmpty(sessionKeys[preset.id], env[preset.envKey], env.FY_API_KEY);
+  if (preset.requiresKey && !apiKey) {
+    return { preset, resolved: null };
+  }
+  return {
+    preset,
+    resolved: {
+      id: preset.id,
+      name: preset.name,
+      baseUrl: preset.baseUrl,
+      apiKey: preset.requiresKey ? apiKey : '',
+      requiresKey: preset.requiresKey,
+      envKey: preset.envKey,
+    },
+  };
+}
+
+export async function promptQuickLaunch(
+  io: IO,
+  candidates: readonly ReadyProviderCandidate[],
+  options: {
+    env?: NodeJS.ProcessEnv;
+    sessionKeys?: Readonly<Record<string, string>>;
+  } = {},
+): Promise<ResolvedProvider | null> {
+  heading(io, 'fy · 选择翻译引擎');
+  dim(io, '直接回车默认选第 1 项；会话中随时可用 /model 或 /hy 一键切换。');
+
+  const OTHER_VALUE = '__other__';
+  let picked: string;
+  try {
+    picked = await select<string>({
+      message: '选择本次使用的翻译引擎（↑↓ 选择，回车确认）',
+      default: candidates[0]?.provider.id ?? OTHER_VALUE,
+      pageSize: 10,
+      choices: [
+        ...candidates.map((item) => ({
+          name: `${item.badge}（${item.summary}）`,
+          value: item.provider.id,
+        })),
+        {
+          name: '⚙ 其他内置 / 自定义 OpenAI 兼容供应商…',
+          value: OTHER_VALUE,
+          description: 'DeepSeek / OpenAI / 硅基流动 / OpenRouter / Ollama / 自定义 Base URL',
+        },
+      ],
     });
   } catch {
     return null;
+  }
+
+  if (picked === OTHER_VALUE) {
+    return await promptProviderConfig(io, {
+      headingText: 'fy · 选择或自定义其他供应商',
+      env: options.env,
+      sessionKeys: options.sessionKeys,
+    });
+  }
+
+  const matched = candidates.find((item) => item.provider.id === picked);
+  return matched ? matched.provider : null;
+}
+
+export async function promptProviderConfig(
+  io: IO,
+  options: {
+    headingText?: string;
+    env?: NodeJS.ProcessEnv;
+    sessionKeys?: Readonly<Record<string, string>>;
+    preselectedId?: string;
+    forcePromptKey?: boolean;
+  } = {},
+): Promise<ResolvedProvider | null> {
+  const env = options.env ?? process.env;
+  const sessionKeys = options.sessionKeys ?? {};
+
+  heading(io, options.headingText ?? 'fy · 配置模型供应商（默认推荐 NVIDIA Build）');
+  dim(io, '已配置环境变量或免 Key 的本地供应商会自动复用，无需重复输入密钥。');
+
+  let presetId = options.preselectedId ?? '';
+  if (!presetId) {
+    try {
+      presetId = await select<string>({
+        message: '请选择模型供应商（↑↓ 选择，回车确认）',
+        default: 'nvidia',
+        pageSize: 10,
+        choices: PROVIDER_PRESETS.map((preset) => {
+          const hasExistingKey = Boolean(firstNonEmpty(sessionKeys[preset.id], env[preset.envKey]));
+          const tag = !preset.requiresKey
+            ? preset.id === 'custom'
+              ? ''
+              : ' · 免 Key'
+            : hasExistingKey
+              ? ` · 已就绪（复用 ${preset.envKey}）`
+              : '';
+          return {
+            name: `${preset.name}${tag}`,
+            value: preset.id,
+            description: preset.description,
+          };
+        }),
+      });
+    } catch {
+      return null;
+    }
   }
 
   const preset = findProviderPreset(presetId) as ProviderPreset;
@@ -321,21 +480,28 @@ export async function promptProviderConfig(
     }
   }
 
+  const existingKey = firstNonEmpty(sessionKeys[preset.id], env[preset.envKey]);
   let apiKey = '';
+  let reusedKey = false;
   try {
     if (preset.requiresKey) {
-      if (preset.docsUrl) dim(io, `获取 API Key：${preset.docsUrl}`);
+      if (existingKey && !options.forcePromptKey) {
+        apiKey = existingKey;
+        reusedKey = true;
+      } else {
+        if (preset.docsUrl) dim(io, `获取 API Key：${preset.docsUrl}`);
+        apiKey = (
+          await password({
+            message: `请输入 ${preset.name} API Key（输入内容已隐藏）`,
+            mask: '*',
+            validate: (value) => (value.trim() ? true : 'API Key 不能为空'),
+          })
+        ).trim();
+      }
+    } else if (preset.id === 'custom') {
       apiKey = (
         await password({
-          message: `请输入 ${preset.name} API Key（输入内容已隐藏）`,
-          mask: '*',
-          validate: (value) => (value.trim() ? true : 'API Key 不能为空'),
-        })
-      ).trim();
-    } else {
-      apiKey = (
-        await password({
-          message: `请输入 API Key（若 ${preset.name} 无需鉴权可直接回车跳过）`,
+          message: '请输入 API Key（若自定义服务无需鉴权可直接回车跳过）',
           mask: '*',
         })
       ).trim();
@@ -353,9 +519,15 @@ export async function promptProviderConfig(
     envKey: preset.envKey,
   };
 
-  success(io, `已配置本次会话供应商：${resolved.name}（${resolved.baseUrl}）`);
-  dim(io, '提示：如需下次打开免手动输入，可将其配置为系统环境变量：');
-  for (const hint of formatEnvSetupHints(resolved)) dim(io, `  ${hint}`);
+  if (reusedKey) {
+    success(io, `已切换到 ${resolved.name}（自动复用 ${resolved.envKey}）`);
+  } else {
+    success(io, `已配置本次会话供应商：${resolved.name}（${resolved.baseUrl}）`);
+    if (preset.requiresKey || preset.id === 'custom') {
+      dim(io, '提示：如需下次打开免手动输入，可将其配置为系统环境变量：');
+      for (const hint of formatEnvSetupHints(resolved)) dim(io, `  ${hint}`);
+    }
+  }
   info(io, '');
   return resolved;
 }
