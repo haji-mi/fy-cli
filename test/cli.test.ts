@@ -974,4 +974,59 @@ describe('interactive fresh startup & model connectivity probing', () => {
     expect(result.err).toContain('vLLM / LocalAI');
     expect(result.err).toContain('llama.cpp');
   });
+
+  it('probes local multi-model endpoints serially by default to avoid concurrent VRAM spikes', async () => {
+    let activeChats = 0;
+    let maxActiveChats = 0;
+    const result = await run(['--provider', 'ollama'], {
+      tty: true,
+      interactiveOverride: true,
+      ensureLocalBridgeImpl: async () => ({
+        baseUrl: 'http://127.0.0.1:11434/v1',
+        modelId: null,
+        kernel: 'ollama',
+        kernelLabel: 'Ollama',
+        autoStarted: false,
+        autoLoaded: false,
+      }),
+      stdinLines: ['/exit'],
+      fetchImpl: async (url, init) => {
+        if (url.endsWith('/models')) {
+          return modelsResponse(['qwen2.5:7b', 'llama3.1:8b', 'gemma2:9b']);
+        }
+        activeChats += 1;
+        maxActiveChats = Math.max(maxActiveChats, activeChats);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        activeChats -= 1;
+        const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
+        const text = body.messages.map((m) => m.content).join('\n');
+        if (text.includes('今天天气很好')) return chatResponse('The weather is nice today.');
+        return chatResponse('今天天气很好，我想喝一杯茶。');
+      },
+    });
+
+    expect(result.code).toBe(0);
+    expect(maxActiveChats).toBe(1);
+  });
+
+  it('checks remote updates cleanly via /update check inside REPL', async () => {
+    const result = await run(['-m', 'test/model'], {
+      tty: true,
+      interactiveOverride: true,
+      env: { NVIDIA_API_KEY: 'nvapi-test' },
+      stdinLines: ['/update check', '/exit'],
+      fetchImpl: async (url, init) => {
+        if (url.includes('raw.githubusercontent.com')) {
+          return jsonResponse({ name: '@haji-mi/fy-ai-cli', version: '0.9.0' });
+        }
+        const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
+        const text = body.messages.map((m) => m.content).join('\n');
+        if (text.includes('今天天气很好')) return chatResponse('The weather is nice today.');
+        return chatResponse('今天天气很好，我想喝一杯茶。');
+      },
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.err).toContain('发现新版本：v0.9.0');
+  });
 });

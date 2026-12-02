@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  buildLlamaServerArgs,
   discoverRunningLocalServers,
   ensureLmStudioBridge,
   ensureLocalBridge,
@@ -12,6 +13,7 @@ import {
   parseLmsServerPort,
   pickPreferredLocalModel,
   probeEndpointModels,
+  resolveLlamaVramConfig,
   type RunLmsCommand,
 } from '../src/localBridge.js';
 import { createIO } from '../src/ui.js';
@@ -297,5 +299,83 @@ describe('universal multi-kernel localBridge', () => {
       baseUrl: 'http://127.0.0.1:30000/v1',
       modelId: 'Qwen/Qwen2.5-7B-Instruct',
     });
+  });
+
+  it('parses FY_LLAMA_* VRAM tuning env vars and passes them to llama-server', async () => {
+    const cfg = resolveLlamaVramConfig({
+      FY_LLAMA_CTX: '4096',
+      FY_LLAMA_NGL: '24',
+      FY_LLAMA_PARALLEL: '1',
+      FY_LLAMA_KV_TYPE: 'q8_0',
+      FY_LLAMA_FLASH_ATTN: 'on',
+    });
+    expect(cfg).toEqual({
+      ctxSize: 4096,
+      gpuLayers: '24',
+      parallel: 1,
+      kvCacheType: 'q8_0',
+      flashAttn: 'on',
+    });
+    expect(
+      buildLlamaServerArgs({
+        ggufPath: 'model.gguf',
+        port: 8080,
+        ...cfg,
+      }),
+    ).toEqual([
+      '-m',
+      'model.gguf',
+      '--host',
+      '127.0.0.1',
+      '--port',
+      '8080',
+      '-ngl',
+      '24',
+      '-c',
+      '4096',
+      '-np',
+      '1',
+      '-ctk',
+      'q8_0',
+      '-ctv',
+      'q8_0',
+      '-fa',
+      'on',
+    ]);
+
+    expect(resolveLlamaVramConfig({ FY_LLAMA_CTX: '10', FY_LLAMA_NGL: 'bad;cmd', FY_LLAMA_KV_TYPE: 'invalid' })).toEqual({
+      ctxSize: 8192,
+      gpuLayers: 'auto',
+      parallel: undefined,
+      kvCacheType: undefined,
+      flashAttn: undefined,
+    });
+  });
+
+  it('returns an unload cleanup hook for auto-loaded LM Studio models when FY_LOCAL_UNLOAD_ON_EXIT=1', async () => {
+    const { io } = makeIo();
+    const calls: string[][] = [];
+    const runLms: RunLmsCommand = vi.fn(async (_bin, args) => {
+      calls.push(args);
+      if (args[0] === 'server' && args[1] === 'status') return { code: 0, stdout: 'port 1235\n', stderr: '' };
+      if (args[0] === 'ps') return { code: 0, stdout: 'No models are currently loaded.\n', stderr: '' };
+      if (args[0] === 'ls') return { code: 0, stdout: 'LLM            PARAMS\nhy-mt3-1.8b    1.8B\n', stderr: '' };
+      if (args[0] === 'load') return { code: 0, stdout: 'ok\n', stderr: '' };
+      if (args[0] === 'unload') return { code: 0, stdout: 'unloaded\n', stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    });
+
+    const result = await ensureLmStudioBridge({
+      io,
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      env: { FY_LOCAL_UNLOAD_ON_EXIT: '1' },
+      findLms: () => 'lms.exe',
+      runLms,
+      fetchImpl: async () => modelsResponse(['hy-mt3-1.8b']),
+    });
+    expect(result.autoLoaded).toBe(true);
+    expect(result.cleanup).toBeTypeOf('function');
+    await result.cleanup?.();
+    expect(calls).toContainEqual(['unload', 'hy-mt3-1.8b']);
   });
 });

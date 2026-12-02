@@ -265,6 +265,7 @@ Chinese to English
 | `"""`（单独一行） | 进入/提交多行输入模式（可安全粘贴含 `/` 开头的多行正文） |
 | `/status` | 查看供应商、模型、方向、文体与可连通模型数量 |
 | `/clear` | 清空当前会话上下文 |
+| `/update` / `/更新` | 检查并自动更新到最新版本（支持 `/update check`、`/update --force`） |
 | `/uninstall` | 清理本地残留缓存并查看完整卸载方式 |
 | `/help` / `/exit` | 查看帮助 / 退出（请求中按 `Ctrl+C` 取消，空闲连按两次退出） |
 
@@ -320,13 +321,15 @@ fy -i long.txt -m deepseek-chat --concurrency 3 --chunk-chars 4000 --resume
 | `--timeout <ms>` | 单次请求超时毫秒数（默认 `120000`） |
 | `--uninstall` | 清理本地残留缓存并显示完整卸载方式 |
 
-可选环境变量：`FY_PROVIDER`、`FY_BASE_URL`、`FY_API_KEY`、`FY_MODEL`（锁定默认模型并启用交互秒开）、`FY_TO`、`FY_PRESET`、`FY_GLOSSARY`、`FY_LOCAL_URL`（自定义本地推理内核地址）、`FY_LLAMA_SERVER`（指定 `llama-server` 可执行文件路径）、`FY_GGUF_PATH`（默认本地 GGUF 模型路径）、`FY_LOCAL_MODELS_DIR`（本地 GGUF 扫描目录）、`FY_LOCAL_PORT`（托管 `llama-server` 首选端口，默认 `8080`）、`OLLAMA_HOST`、`FY_CLI_TIMEOUT_MS`、`FY_CLI_PROBE_TIMEOUT_MS`（启动单模型探测超时，默认 `10000`）、`FY_CLI_PROBE_CONCURRENCY`（启动探测并发数，1–16，默认 `6`）、`FY_CLI_PROBE_LIMIT`（启动最多探测候选模型数，默认 `24`，设 `0` 为全量探测）、`NO_COLOR=1`。
+可选环境变量：`FY_PROVIDER`、`FY_BASE_URL`、`FY_API_KEY`、`FY_MODEL`（锁定默认模型并启用交互秒开）、`FY_TO`、`FY_PRESET`、`FY_GLOSSARY`、`FY_LOCAL_URL`（自定义本地推理内核地址）、`FY_LLAMA_SERVER`（指定 `llama-server` 可执行文件路径）、`FY_GGUF_PATH`（默认本地 GGUF 模型路径）、`FY_LOCAL_MODELS_DIR`（本地 GGUF 扫描目录）、`FY_LOCAL_PORT`（托管 `llama-server` 首选端口，默认 `8080`）、`FY_LLAMA_CTX`（托管上下文大小，默认 `8192`）、`FY_LLAMA_NGL`（GPU 卸载层数，默认 `auto`）、`FY_LLAMA_PARALLEL`（并行槽位 `-np`）、`FY_LLAMA_KV_TYPE`（KV Cache 量化，如 `q8_0`/`q4_0`）、`FY_LLAMA_FLASH_ATTN`（`on`/`off`/`auto`）、`FY_LOCAL_UNLOAD_ON_EXIT`（设 `1` 时退出后自动 `lms unload`）、`OLLAMA_HOST`、`FY_CLI_TIMEOUT_MS`、`FY_CLI_PROBE_TIMEOUT_MS`（启动单模型探测超时，默认 `10000`）、`FY_CLI_PROBE_CONCURRENCY`（启动探测并发数，1–16，默认云端 `6` / 本地 `1`）、`FY_CLI_PROBE_LIMIT`（启动最多探测候选模型数，默认 `24`，设 `0` 为全量探测）、`NO_COLOR=1`。
 
 ---
 
 ## 五、更新与彻底卸载
 
 ### 更新到最新版本
+
+在交互会话内直接输入 `/update`（或 `/更新`）即可自动检查并安装最新版本（支持 `/update check` 仅检查、`/update --force` 强制从 `master` 重装）；也可以在终端手动执行：
 
 ```bash
 npm install -g https://github.com/haji-mi/fy-cli/archive/refs/heads/master.tar.gz --prefer-online --force

@@ -224,17 +224,18 @@ async function writeTextAtomic(file, value) {
     if (process.env.FY_CLI_DEBUG) throw error;
   }
 }
-async function writeJsonAtomic(file, value) {
+async function writeJsonAtomic(file, value, options = {}) {
   const dir = path2.dirname(file);
   await mkdir(dir, { recursive: true });
   const tmp = path2.join(dir, `.${path2.basename(file)}.${process.pid}.${Date.now()}.tmp`);
-  await writeFile(tmp, `${JSON.stringify(value, null, 2)}
-`, { encoding: "utf8", mode: 384 });
+  const serialized = options.compact ? `${JSON.stringify(value)}
+` : `${JSON.stringify(value, null, 2)}
+`;
+  await writeFile(tmp, serialized, { encoding: "utf8", mode: 384 });
   try {
     await rename(tmp, file);
   } catch (error) {
-    await writeFile(file, `${JSON.stringify(value, null, 2)}
-`, { encoding: "utf8", mode: 384 });
+    await writeFile(file, serialized, { encoding: "utf8", mode: 384 });
     await rmQuiet(tmp);
     if (process.env.FY_CLI_DEBUG) throw error;
   }
@@ -727,14 +728,13 @@ function hashText(text) {
 function protectContent(input2) {
   let nonce = hashText(input2).toString(36).toUpperCase();
   while (input2.includes(`FYPROTECT${nonce}`)) nonce = `${nonce}X`;
+  const prefix = `FYPROTECT${nonce}X`;
+  const tokenPattern = new RegExp(`${prefix}(\\d+)Y`, "g");
   const spans = [];
-  const tokens = [];
   const registerSpan = (span) => {
     const index = spans.length;
     spans.push(span);
-    const token = `FYPROTECT${nonce}X${index}Y`;
-    tokens.push(token);
-    return token;
+    return `${prefix}${index}Y`;
   };
   let working = input2;
   const frontmatter = FRONTMATTER_PATTERN.exec(working);
@@ -747,19 +747,35 @@ function protectContent(input2) {
     }
     return registerSpan(match);
   });
-  const restore = (translated) => {
-    let out = translated;
-    for (let i = 0; i < tokens.length; i += 1) {
-      out = out.split(tokens[i]).join(spans[i]);
+  const collectTokenIndices = (haystack) => {
+    const found = /* @__PURE__ */ new Set();
+    if (!haystack || spans.length === 0 || !haystack.includes(prefix)) return found;
+    for (const match of haystack.matchAll(tokenPattern)) {
+      const idx = Number(match[1]);
+      if (idx >= 0 && idx < spans.length) found.add(idx);
     }
-    return out;
+    return found;
+  };
+  const restore = (translated) => {
+    if (spans.length === 0 || !translated.includes(prefix)) return translated;
+    return translated.replace(tokenPattern, (match, rawIdx) => {
+      const idx = Number(rawIdx);
+      return idx >= 0 && idx < spans.length ? spans[idx] : match;
+    });
   };
   const missingTokens = (translated, expectedSource) => {
+    if (spans.length === 0) return [];
+    const present = collectTokenIndices(translated);
     const missing = [];
-    for (let i = 0; i < tokens.length; i += 1) {
-      const token = tokens[i];
-      if (expectedSource !== void 0 && !expectedSource.includes(token)) continue;
-      if (!translated.includes(token)) missing.push(spans[i]);
+    if (expectedSource === void 0) {
+      for (let i = 0; i < spans.length; i += 1) {
+        if (!present.has(i)) missing.push(spans[i]);
+      }
+      return missing;
+    }
+    const expected = [...collectTokenIndices(expectedSource)].sort((a, b) => a - b);
+    for (const idx of expected) {
+      if (!present.has(idx)) missing.push(spans[idx]);
     }
     return missing;
   };
@@ -781,13 +797,22 @@ function extractMarkdownMarkers(text) {
 // src/quality.ts
 function countOccurrences(text, value) {
   if (!value) return 0;
-  return text.split(value).length - 1;
+  let count = 0;
+  let pos = 0;
+  while ((pos = text.indexOf(value, pos)) !== -1) {
+    count += 1;
+    pos += value.length;
+  }
+  return count;
 }
 function compareMultiset(sourceValues, output) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const value of sourceValues) {
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
   const missing = [];
   let preserved = 0;
-  for (const value of new Set(sourceValues)) {
-    const expected = sourceValues.filter((item) => item === value).length;
+  for (const [value, expected] of counts) {
     const actual = countOccurrences(output, value);
     const found = Math.min(expected, actual);
     preserved += found;
@@ -1085,13 +1110,14 @@ async function translateFile(options) {
   }
   const protectedContent = protectContent(source);
   const chunks = chunkText(protectedContent.text, { maxChars: chunkChars });
-  const chunkHashes = chunks.map((chunk) => sha256(chunk));
-  const sourceHash = sha256(source);
+  const checkpointEnabled = chunks.length > 1;
+  const chunkHashes = checkpointEnabled ? chunks.map((chunk) => sha256(chunk)) : [];
+  const sourceHash = checkpointEnabled ? sha256(source) : "";
   const statePath = checkpointPath(outputPath);
   const translations = new Array(chunks.length).fill(null);
   const completed = new Array(chunks.length).fill(false);
   let resumedChunks = 0;
-  if (options.resume && await exists(statePath)) {
+  if (options.resume && checkpointEnabled && await exists(statePath)) {
     const checkpoint = await readJson(statePath) ?? null;
     const compatible = checkpoint?.version === 1 && checkpoint.sourceHash === sourceHash && checkpoint.targetLanguage === options.prefs.targetLanguage && checkpoint.model === options.prefs.model && checkpoint.chunkHashes.length === chunkHashes.length && checkpoint.chunkHashes.every((hash, index) => hash === chunkHashes[index]);
     if (compatible && checkpoint) {
@@ -1107,8 +1133,13 @@ async function translateFile(options) {
       warn(options.io, "\u68C0\u67E5\u70B9\u4E0E\u5F53\u524D\u8F93\u5165\u6216\u914D\u7F6E\u4E0D\u5339\u914D\uFF0C\u5DF2\u5FFD\u7565\u5E76\u91CD\u65B0\u5F00\u59CB\u3002");
     }
   }
-  let checkpointQueue = Promise.resolve();
-  const persistCheckpoint = () => {
+  const CHECKPOINT_INTERVAL_MS = 1500;
+  let checkpointDirty = false;
+  let lastCheckpointAt = startedAt;
+  let inFlightCheckpoint = null;
+  const writeCheckpointNow = () => {
+    checkpointDirty = false;
+    lastCheckpointAt = Date.now();
     const snapshot = {
       version: 1,
       sourceHash,
@@ -1119,8 +1150,23 @@ async function translateFile(options) {
       completed,
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
-    checkpointQueue = checkpointQueue.then(() => writeJsonAtomic(statePath, snapshot));
-    return checkpointQueue;
+    return writeJsonAtomic(statePath, snapshot, { compact: true });
+  };
+  const scheduleCheckpoint = () => {
+    if (!checkpointEnabled) return;
+    checkpointDirty = true;
+    if (inFlightCheckpoint) return;
+    if (Date.now() - lastCheckpointAt < CHECKPOINT_INTERVAL_MS) return;
+    inFlightCheckpoint = writeCheckpointNow().catch(() => {
+    }).finally(() => {
+      inFlightCheckpoint = null;
+    });
+  };
+  const flushCheckpoint = async () => {
+    if (inFlightCheckpoint) await inFlightCheckpoint;
+    if (checkpointEnabled && checkpointDirty && finished > 0 && finished < chunks.length) {
+      await writeCheckpointNow();
+    }
   };
   const metrics = new Array(chunks.length);
   let finished = resumedChunks;
@@ -1179,16 +1225,26 @@ async function translateFile(options) {
         };
         finished += 1;
         options.onProgress?.(finished, chunks.length);
-        await persistCheckpoint();
+        scheduleCheckpoint();
       },
       controller.signal
-    ).catch((error) => {
+    ).catch(async (error) => {
       controller.abort();
+      await flushCheckpoint().catch(() => {
+      });
       throw error;
     });
-    let output = translations.map((item) => item).join("");
+    if (inFlightCheckpoint) await inFlightCheckpoint;
+    const needsReview = Boolean(options.review ?? options.prefs.review ?? false);
+    const needsBilingual = Boolean(options.bilingual);
+    let output = translations.join("");
+    chunkHashes.length = 0;
+    if (!needsReview && !needsBilingual) {
+      chunks.length = 0;
+      translations.length = 0;
+    }
     let reviewed = false;
-    if (options.review ?? options.prefs.review ?? false) {
+    if (needsReview) {
       if (chunks.length <= 1) {
         info(options.io, "\u6B63\u5728\u8FDB\u884C\u4E8C\u6B21\u5BA1\u6821\u2026");
         const review = await options.service.review(source, output, options.prefs, controller.signal);
@@ -1230,7 +1286,7 @@ async function translateFile(options) {
       durationMs: Date.now() - startedAt,
       reviewed
     });
-    const finalText = options.bilingual ? formatBilingualDocument(
+    const finalText = needsBilingual ? formatBilingualDocument(
       source,
       output,
       chunks.map((chunk, i) => ({
@@ -1244,8 +1300,10 @@ async function translateFile(options) {
       reportPath = path3.resolve(options.reportPath);
       await writeJsonAtomic(reportPath, report);
     }
-    await rm2(statePath, { force: true }).catch(() => {
-    });
+    if (checkpointEnabled) {
+      await rm2(statePath, { force: true }).catch(() => {
+      });
+    }
     return { inputPath, outputPath, report, reportPath };
   } finally {
     options.signal?.removeEventListener("abort", onAbort);
@@ -1872,23 +1930,42 @@ async function findFreePort(preferredPort = 8080) {
   if (!random) throw new FyError("network", "\u65E0\u6CD5\u4E3A\u672C\u5730 llama-server \u5206\u914D\u7A7A\u95F2\u7AEF\u53E3");
   return random;
 }
+function resolveLlamaVramConfig(env = process.env) {
+  const rawCtx = Number(env.FY_LLAMA_CTX);
+  const ctxSize = Number.isInteger(rawCtx) && rawCtx >= 512 && rawCtx <= 262144 ? rawCtx : 8192;
+  const rawNgl = env.FY_LLAMA_NGL?.trim();
+  const gpuLayers = rawNgl && /^(?:auto|all|\d+)$/i.test(rawNgl) ? rawNgl : "auto";
+  const rawParallel = Number(env.FY_LLAMA_PARALLEL);
+  const parallel = Number.isInteger(rawParallel) && rawParallel >= 1 && rawParallel <= 16 ? rawParallel : void 0;
+  const rawKv = env.FY_LLAMA_KV_TYPE?.trim().toLowerCase();
+  const kvCacheType = rawKv && /^(?:f32|f16|bf16|q8_0|q4_0|q4_1|iq4_nl|q5_0|q5_1)$/.test(rawKv) ? rawKv : void 0;
+  const rawFa = env.FY_LLAMA_FLASH_ATTN?.trim().toLowerCase();
+  let flashAttn;
+  if (rawFa === "on" || rawFa === "1" || rawFa === "true") flashAttn = "on";
+  else if (rawFa === "off" || rawFa === "0" || rawFa === "false") flashAttn = "off";
+  else if (rawFa === "auto") flashAttn = "auto";
+  return { ctxSize, gpuLayers, parallel, kvCacheType, flashAttn };
+}
+function buildLlamaServerArgs(options) {
+  const args = [
+    "-m",
+    options.ggufPath,
+    "--host",
+    "127.0.0.1",
+    "--port",
+    String(options.port),
+    "-ngl",
+    options.gpuLayers,
+    "-c",
+    String(options.ctxSize)
+  ];
+  if (options.parallel !== void 0) args.push("-np", String(options.parallel));
+  if (options.kvCacheType) args.push("-ctk", options.kvCacheType, "-ctv", options.kvCacheType);
+  if (options.flashAttn) args.push("-fa", options.flashAttn);
+  return args;
+}
 function defaultSpawnLlamaServer(options) {
-  const child = spawn2(
-    options.binary,
-    [
-      "-m",
-      options.ggufPath,
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(options.port),
-      "-ngl",
-      options.gpuLayers,
-      "-c",
-      String(options.ctxSize)
-    ],
-    { windowsHide: true, stdio: "ignore" }
-  );
+  const child = spawn2(options.binary, buildLlamaServerArgs(options), { windowsHide: true, stdio: "ignore" });
   return {
     pid: child.pid,
     kill: () => {
@@ -1902,19 +1979,31 @@ function defaultSpawnLlamaServer(options) {
 async function launchManagedLlamaServer(options) {
   const fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
   const spawnServer = options.spawnServer ?? defaultSpawnLlamaServer;
+  const vram = resolveLlamaVramConfig(options.env);
+  const ctxSize = options.ctxSize ?? vram.ctxSize;
+  const gpuLayers = options.gpuLayers ?? vram.gpuLayers;
+  const parallel = options.parallel ?? vram.parallel;
+  const kvCacheType = options.kvCacheType ?? vram.kvCacheType;
+  const flashAttn = options.flashAttn ?? vram.flashAttn;
   const port = await findFreePort(options.preferredPort ?? 8080);
   const baseUrl = `http://127.0.0.1:${port}/v1`;
   const healthUrl = `http://127.0.0.1:${port}/health`;
   const modelDisplay = path4.basename(options.ggufPath);
   if (!options.silent) {
-    dim(options.io, `\u6B63\u5728\u901A\u8FC7 llama.cpp\uFF08llama-server\uFF09\u52A0\u8F7D ${modelDisplay}\uFF08\u7AEF\u53E3 ${port}\uFF09\u2026`);
+    dim(
+      options.io,
+      `\u6B63\u5728\u901A\u8FC7 llama.cpp\uFF08llama-server\uFF09\u52A0\u8F7D ${modelDisplay}\uFF08\u7AEF\u53E3 ${port} \xB7 ctx=${ctxSize} \xB7 ngl=${gpuLayers}\uFF09\u2026`
+    );
   }
   const proc = spawnServer({
     binary: options.binary,
     ggufPath: options.ggufPath,
     port,
-    ctxSize: options.ctxSize ?? 8192,
-    gpuLayers: options.gpuLayers ?? "auto"
+    ctxSize,
+    gpuLayers,
+    parallel,
+    kvCacheType,
+    flashAttn
   });
   const cleanup = async () => {
     proc.kill();
@@ -2011,13 +2100,19 @@ ${lsRes.stderr}`) : [];
     endpointModels = await probeEndpointModels(activeBaseUrl, fetchImpl, 5e3);
     if (endpointModels) {
       const resolvedModel = selectedLoaded ?? pickPreferredLocalModel(endpointModels, options.preferredModel);
+      const unloadOnExit = /^(?:1|true|yes)$/i.test((options.env ?? process.env).FY_LOCAL_UNLOAD_ON_EXIT ?? "");
+      const cleanup = unloadOnExit && autoLoaded && selectedLoaded ? async () => {
+        await runLms(lmsBin, ["unload", selectedLoaded], 1e4).catch(() => {
+        });
+      } : void 0;
       return {
         baseUrl: activeBaseUrl,
         modelId: resolvedModel,
         kernel: "lmstudio",
         kernelLabel: "LM Studio",
         autoStarted,
-        autoLoaded
+        autoLoaded,
+        cleanup
       };
     }
   }
@@ -2067,6 +2162,7 @@ async function ensureLocalBridge(options) {
       binary: llamaBin2,
       preferredPort,
       silent,
+      env,
       fetchImpl,
       spawnServer: options.spawnLlamaServer
     });
@@ -2142,6 +2238,7 @@ async function ensureLocalBridge(options) {
           binary: llamaBin2,
           preferredPort: Number(env.FY_LOCAL_PORT ?? 8080) || 8080,
           silent,
+          env,
           fetchImpl,
           spawnServer: options.spawnLlamaServer
         });
@@ -2240,6 +2337,7 @@ async function ensureLocalBridge(options) {
         binary: llamaBin,
         preferredPort: Number(env.FY_LOCAL_PORT ?? 8080) || 8080,
         silent,
+        env,
         fetchImpl,
         spawnServer: options.spawnLlamaServer
       });
@@ -4386,6 +4484,366 @@ async function printUninstallGuide(io, options = {}) {
   dim(io, "\u8BF4\u660E\uFF1A\u672C\u5DE5\u5177\u4E0D\u4F1A\u5728\u7CFB\u7EDF\u6CE8\u518C\u8868\u6216\u5F00\u673A\u542F\u52A8\u9879\u5199\u5165\u4EFB\u4F55\u6B8B\u7559\u3002");
 }
 
+// src/update.ts
+import { spawn as spawn3 } from "child_process";
+import { existsSync as existsSync2, readFileSync, realpathSync } from "fs";
+import path5 from "path";
+import { confirm as confirm2 } from "@inquirer/prompts";
+
+// src/version.ts
+var VERSION = "0.6.0";
+
+// src/update.ts
+var UPDATE_PACKAGE_NAME = "@haji-mi/fy-ai-cli";
+var DEFAULT_UPDATE_TARBALL_URL = "https://github.com/haji-mi/fy-cli/archive/refs/heads/master.tar.gz";
+var DEFAULT_REMOTE_META_URL = "https://raw.githubusercontent.com/haji-mi/fy-cli/master/package.json";
+var DEFAULT_NPM_LATEST_URL = "https://registry.npmjs.org/@haji-mi/fy-ai-cli/latest";
+function parseUpdateArgs(args = []) {
+  let checkOnly = false;
+  let force = false;
+  let yes = false;
+  const unknownArgs = [];
+  for (const raw of args) {
+    const token = raw.trim().toLowerCase();
+    if (!token) continue;
+    if (token === "check" || token === "--check" || token === "-c" || token === "\u68C0\u67E5") {
+      checkOnly = true;
+    } else if (token === "--force" || token === "-f" || token === "force" || token === "\u5F3A\u5236") {
+      force = true;
+    } else if (token === "-y" || token === "--yes" || token === "yes" || token === "auto" || token === "now" || token === "\u7ACB\u5373") {
+      yes = true;
+    } else {
+      unknownArgs.push(raw);
+    }
+  }
+  return { checkOnly, force, yes, unknownArgs };
+}
+function parseSemver(raw) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(raw.trim());
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    pre: match[4] ?? ""
+  };
+}
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  if (!pa || !pb) return a.trim().localeCompare(b.trim());
+  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
+  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
+  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+  if (pa.pre === pb.pre) return 0;
+  if (!pa.pre) return 1;
+  if (!pb.pre) return -1;
+  return pa.pre.localeCompare(pb.pre);
+}
+function detectInstallLocation(entryScriptPath = process.argv[1], exists2 = existsSync2, resolveRealPath = realpathSync, readText = (target) => readFileSync(target, "utf8")) {
+  if (!entryScriptPath) return { mode: "npm", packageRoot: null };
+  let resolved;
+  try {
+    resolved = resolveRealPath(entryScriptPath);
+  } catch {
+    resolved = path5.resolve(entryScriptPath);
+  }
+  let dir = path5.dirname(resolved);
+  for (let depth = 0; depth < 6; depth += 1) {
+    const pkgPath = path5.join(dir, "package.json");
+    if (exists2(pkgPath)) {
+      try {
+        const meta = JSON.parse(readText(pkgPath));
+        if (meta?.name === UPDATE_PACKAGE_NAME) {
+          const isGit = exists2(path5.join(dir, ".git"));
+          return { mode: isGit ? "git" : "npm", packageRoot: dir };
+        }
+      } catch {
+      }
+    }
+    const parent = path5.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return { mode: "npm", packageRoot: null };
+}
+function resolveNpmCommand(args, options = {}) {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const execPath = options.execPath ?? process.execPath;
+  const exists2 = options.exists ?? existsSync2;
+  const npmExecPath = env.npm_execpath?.trim();
+  if (npmExecPath && exists2(npmExecPath)) {
+    return { command: execPath, args: [npmExecPath, ...args], shell: false };
+  }
+  const nodeDir = path5.dirname(execPath);
+  const bundledNpmCli = platform === "win32" ? path5.join(nodeDir, "node_modules", "npm", "bin", "npm-cli.js") : path5.resolve(nodeDir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js");
+  if (exists2(bundledNpmCli)) {
+    return { command: execPath, args: [bundledNpmCli, ...args], shell: false };
+  }
+  if (platform === "win32") {
+    return { command: "npm.cmd", args, shell: true };
+  }
+  return { command: "npm", args, shell: false };
+}
+function defaultRunUpdateCommand(command, args, options = {}) {
+  return new Promise((resolve2, reject) => {
+    const child = spawn3(command, args, {
+      cwd: options.cwd,
+      windowsHide: true,
+      shell: options.shell ?? false
+    });
+    const outChunks = [];
+    const errChunks = [];
+    let settled = false;
+    const timeoutMs = options.timeoutMs ?? 12e4;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill();
+      reject(new FyError("timeout", `\u547D\u4EE4\u6267\u884C\u8D85\u65F6\uFF08${Math.round(timeoutMs / 1e3)}s\uFF09\uFF1A${command} ${args.join(" ")}`));
+    }, timeoutMs);
+    timer.unref?.();
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.kill();
+      reject(new FyError("aborted", "\u5DF2\u53D6\u6D88\u66F4\u65B0"));
+    };
+    if (options.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    child.stdout?.on("data", (chunk) => outChunks.push(Buffer.from(chunk)));
+    child.stderr?.on("data", (chunk) => errChunks.push(Buffer.from(chunk)));
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+      reject(error);
+    });
+    child.on("close", (code2) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+      resolve2({
+        code: code2 ?? 1,
+        stdout: Buffer.concat(outChunks).toString("utf8"),
+        stderr: Buffer.concat(errChunks).toString("utf8")
+      });
+    });
+    child.stdin?.end();
+  });
+}
+async function fetchRemoteVersion(options = {}) {
+  const fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
+  const env = options.env ?? process.env;
+  const timeoutMs = options.timeoutMs ?? 8e3;
+  const explicitMetaUrl = env.FY_UPDATE_META_URL?.trim();
+  const candidates = explicitMetaUrl ? [{ url: explicitMetaUrl, source: explicitMetaUrl }] : [
+    { url: DEFAULT_REMOTE_META_URL, source: "GitHub master" },
+    { url: DEFAULT_NPM_LATEST_URL, source: "npm registry" }
+  ];
+  let lastError;
+  for (const candidate of candidates) {
+    if (options.signal?.aborted) throw new FyError("aborted", "\u5DF2\u53D6\u6D88\u68C0\u67E5\u66F4\u65B0");
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+    try {
+      const response = await fetchImpl(candidate.url, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal
+      });
+      if (!response.ok) {
+        lastError = new Error(`HTTP ${response.status}`);
+        continue;
+      }
+      const payload = await response.json();
+      if (typeof payload?.version === "string" && payload.version.trim()) {
+        return { version: payload.version.trim(), source: candidate.source };
+      }
+      lastError = new Error("\u8FDC\u7AEF\u5143\u6570\u636E\u7F3A\u5C11 version \u5B57\u6BB5");
+    } catch (error) {
+      if (options.signal?.aborted) throw new FyError("aborted", "\u5DF2\u53D6\u6D88\u68C0\u67E5\u66F4\u65B0", { cause: error });
+      lastError = error;
+    }
+  }
+  throw new FyError("network", "\u68C0\u67E5\u8FDC\u7AEF\u6700\u65B0\u7248\u672C\u5931\u8D25", {
+    hint: `\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u6216\u4EE3\u7406\u914D\u7F6E\uFF1B\u4E5F\u53EF\u624B\u52A8\u6267\u884C\uFF1Anpm install -g ${DEFAULT_UPDATE_TARBALL_URL} --prefer-online --force`,
+    cause: lastError
+  });
+}
+async function askConfirm(options, message, defaultChoice = true) {
+  if (options.confirmUpdate) return await options.confirmUpdate(message);
+  if (!options.io.isTTY) return true;
+  try {
+    return await confirm2({ message, default: defaultChoice });
+  } catch {
+    return false;
+  }
+}
+function summarizeErrorOutput(res) {
+  const combined = `${res.stderr}
+${res.stdout}`.trim();
+  if (!combined) return `\u9000\u51FA\u7801 ${res.code}`;
+  const lines = combined.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return lines.slice(-4).join(" | ");
+}
+async function runSelfUpdate(options) {
+  const { io } = options;
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const currentVersion = options.currentVersion ?? VERSION;
+  const parsed = parseUpdateArgs(options.args);
+  if (parsed.unknownArgs.length > 0) {
+    warn(
+      io,
+      `\u672A\u77E5\u66F4\u65B0\u53C2\u6570\uFF1A${parsed.unknownArgs.join(" ")}\u3002\u53EF\u7528\uFF1A/update\u3001/update check\u3001/update --force\u3001/update -y`
+    );
+    return;
+  }
+  const location = (options.detectLocation ?? (() => detectInstallLocation()))();
+  const tarballUrl = env.FY_UPDATE_URL?.trim() || DEFAULT_UPDATE_TARBALL_URL;
+  const runCmd = options.runCommand ?? ((cmd, args, opts) => defaultRunUpdateCommand(cmd, args, opts));
+  heading(io, "fy-cli \u66F4\u65B0");
+  info(
+    io,
+    `\u5F53\u524D\u7248\u672C\uFF1Av${currentVersion} \xB7 \u5B89\u88C5\u65B9\u5F0F\uFF1A${location.mode === "git" ? `\u672C\u5730 Git \u4ED3\u5E93\uFF08${location.packageRoot}\uFF09` : "npm \u5168\u5C40\u5305"}`
+  );
+  const checkSpinner = startSpinner(io, "\u6B63\u5728\u68C0\u67E5\u6700\u65B0\u7248\u672C\u2026");
+  let remote = null;
+  try {
+    remote = await fetchRemoteVersion({
+      fetchImpl: options.fetchImpl,
+      env,
+      signal: options.signal
+    });
+  } catch (error) {
+    checkSpinner.stop();
+    if (!parsed.force || parsed.checkOnly) throw error;
+    warn(io, "\u65E0\u6CD5\u83B7\u53D6\u8FDC\u7AEF\u7248\u672C\u53F7\uFF0C\u56E0\u5DF2\u6307\u5B9A --force\uFF0C\u5C06\u7EE7\u7EED\u5C1D\u8BD5\u5F3A\u5236\u66F4\u65B0\u3002");
+  } finally {
+    checkSpinner.stop();
+  }
+  const cmp = remote ? compareSemver(remote.version, currentVersion) : 1;
+  if (remote) {
+    if (cmp > 0) {
+      success(io, `\u53D1\u73B0\u65B0\u7248\u672C\uFF1Av${remote.version}\uFF08\u6765\u6E90\uFF1A${remote.source}\uFF09`);
+    } else {
+      info(io, `\u8FDC\u7AEF\u7248\u672C\uFF1Av${remote.version}\uFF08\u6765\u6E90\uFF1A${remote.source}\uFF09\uFF0C\u5F53\u524D\u5DF2\u662F\u6700\u65B0\u7248\u672C\u53F7\u3002`);
+    }
+  }
+  if (parsed.checkOnly) {
+    if (cmp <= 0) {
+      dim(io, "\u5982\u9700\u76F4\u63A5\u4ECE GitHub master \u62C9\u53D6\u6700\u65B0\u63D0\u4EA4\u91CD\u88C5\uFF0C\u53EF\u8F93\u5165 /update --force\u3002");
+    } else {
+      dim(io, "\u8F93\u5165 /update \u5373\u53EF\u5F00\u59CB\u81EA\u52A8\u66F4\u65B0\u3002");
+    }
+    return;
+  }
+  if (remote && cmp <= 0 && !parsed.force) {
+    dim(io, "\u65E0\u9700\u66F4\u65B0\u3002\u82E5\u9700\u5F3A\u5236\u4ECE GitHub master \u62C9\u53D6\u6700\u65B0\u63D0\u4EA4\u91CD\u88C5\uFF0C\u8BF7\u8F93\u5165 /update --force\u3002");
+    return;
+  }
+  if (location.mode === "git" && location.packageRoot) {
+    const statusRes = await runCmd("git", ["status", "--porcelain"], {
+      cwd: location.packageRoot,
+      signal: options.signal,
+      timeoutMs: 15e3
+    });
+    if (statusRes.code === 0 && statusRes.stdout.trim()) {
+      warn(io, "\u68C0\u6D4B\u5230\u5F53\u524D\u672C\u5730\u6E90\u7801\u4ED3\u5E93\u5B58\u5728\u672A\u63D0\u4EA4\u4FEE\u6539\uFF0C\u4E3A\u4FDD\u62A4\u4F60\u7684\u6539\u52A8\u5DF2\u8DF3\u8FC7\u81EA\u52A8\u62C9\u53D6\u3002");
+      dim(io, `\u53EF\u624B\u52A8\u66F4\u65B0\uFF1Acd "${location.packageRoot}" && git pull --ff-only && npm run build`);
+      return;
+    }
+    if (!parsed.yes) {
+      const ok = await askConfirm(
+        options,
+        `\u786E\u8BA4\u5728\u672C\u5730\u4ED3\u5E93\uFF08${location.packageRoot}\uFF09\u6267\u884C git pull --ff-only \u5E76\u91CD\u65B0\u6784\u5EFA\u5417\uFF1F`
+      );
+      if (!ok) {
+        dim(io, "\u5DF2\u53D6\u6D88\u66F4\u65B0\u3002");
+        return;
+      }
+    }
+    const pullSpinner = startSpinner(io, "\u6B63\u5728\u62C9\u53D6\u6700\u65B0\u4EE3\u7801\u5E76\u91CD\u65B0\u6784\u5EFA\u2026");
+    try {
+      const pullRes = await runCmd("git", ["pull", "--ff-only"], {
+        cwd: location.packageRoot,
+        signal: options.signal,
+        timeoutMs: options.timeoutMs ?? 6e4
+      });
+      if (pullRes.code !== 0) {
+        throw new FyError("network", `git pull \u5931\u8D25\uFF1A${summarizeErrorOutput(pullRes)}`, {
+          hint: "\u8BF7\u68C0\u67E5\u7F51\u7EDC/\u4EE3\u7406\u6216\u662F\u5426\u5B58\u5728\u672C\u5730\u5206\u652F\u5206\u6B67\u3002"
+        });
+      }
+      const buildRes = options.runCommand ? await options.runCommand("npm", ["run", "build"], {
+        cwd: location.packageRoot,
+        signal: options.signal,
+        timeoutMs: options.timeoutMs ?? 12e4
+      }) : await (() => {
+        const npmBuild = resolveNpmCommand(["run", "build"], { platform, env });
+        return defaultRunUpdateCommand(npmBuild.command, npmBuild.args, {
+          cwd: location.packageRoot,
+          signal: options.signal,
+          timeoutMs: options.timeoutMs ?? 12e4,
+          shell: npmBuild.shell
+        });
+      })();
+      if (buildRes.code !== 0) {
+        throw new FyError("api", `\u6784\u5EFA\u5931\u8D25\uFF1A${summarizeErrorOutput(buildRes)}`);
+      }
+    } finally {
+      pullSpinner.stop();
+    }
+    success(io, "\u672C\u5730\u4ED3\u5E93\u5DF2\u62C9\u53D6\u6700\u65B0\u4EE3\u7801\u5E76\u5B8C\u6210\u6784\u5EFA\uFF01");
+    dim(io, "\u8BF7\u9000\u51FA\u5F53\u524D\u4F1A\u8BDD\uFF08/exit\uFF09\u540E\u91CD\u65B0\u8FD0\u884C fy \u4EE5\u542F\u7528\u6700\u65B0\u7248\u672C\u3002");
+    return;
+  }
+  if (!parsed.yes) {
+    const label = remote && cmp > 0 ? `\u5230 v${remote.version}` : "\uFF08\u4ECE GitHub master \u5F3A\u5236\u91CD\u88C5\uFF09";
+    const ok = await askConfirm(options, `\u786E\u8BA4\u7ACB\u5373\u81EA\u52A8\u66F4\u65B0 fy-cli${label}\u5417\uFF1F`);
+    if (!ok) {
+      dim(io, "\u5DF2\u53D6\u6D88\u66F4\u65B0\u3002");
+      return;
+    }
+  }
+  const npmInstallArgs = ["install", "-g", tarballUrl, "--prefer-online", "--force"];
+  const installSpinner = startSpinner(io, "\u6B63\u5728\u4E0B\u8F7D\u5E76\u5B89\u88C5\u6700\u65B0\u7248\u672C\uFF0C\u8BF7\u7A0D\u5019\u2026");
+  let installRes;
+  try {
+    installRes = options.runCommand ? await options.runCommand("npm", npmInstallArgs, {
+      signal: options.signal,
+      timeoutMs: options.timeoutMs ?? 12e4
+    }) : await (() => {
+      const npmCmd = resolveNpmCommand(npmInstallArgs, { platform, env });
+      return defaultRunUpdateCommand(npmCmd.command, npmCmd.args, {
+        signal: options.signal,
+        timeoutMs: options.timeoutMs ?? 12e4,
+        shell: npmCmd.shell
+      });
+    })();
+  } finally {
+    installSpinner.stop();
+  }
+  if (installRes.code !== 0) {
+    const detail = summarizeErrorOutput(installRes);
+    const permissionHint = platform !== "win32" && /EACCES|permission denied/i.test(detail) ? `\u68C0\u6D4B\u5230\u5168\u5C40\u76EE\u5F55\u6743\u9650\u4E0D\u8DB3\uFF0C\u8BF7\u624B\u52A8\u6267\u884C\uFF1Asudo npm install -g ${tarballUrl} --prefer-online --force` : `\u53EF\u5C1D\u8BD5\u624B\u52A8\u6267\u884C\uFF1Anpm install -g ${tarballUrl} --prefer-online --force`;
+    throw new FyError("network", `\u81EA\u52A8\u66F4\u65B0\u5931\u8D25\uFF1A${detail}`, { hint: permissionHint });
+  }
+  success(
+    io,
+    remote ? `\u66F4\u65B0\u6210\u529F\uFF01\uFF08v${currentVersion} \u2192 v${remote.version}\uFF09` : "\u66F4\u65B0\u6210\u529F\uFF01\u5DF2\u5B89\u88C5\u6700\u65B0\u7248\u672C\u3002"
+  );
+  dim(io, "\u63D0\u793A\uFF1A\u8BF7\u5148\u9000\u51FA\u5F53\u524D\u4F1A\u8BDD\uFF08\u8F93\u5165 /exit\uFF09\uFF0C\u518D\u91CD\u65B0\u8FD0\u884C fy \u5373\u4F1A\u52A0\u8F7D\u65B0\u7248\u672C\u3002");
+}
+
 // src/commands.ts
 var HELP_LINES = [
   "\u4F7F\u7528\u539F\u5219\uFF1A\u4E0D\u5E26 / \u7684\u6240\u6709\u8F93\u5165\u4E00\u5F8B\u76F4\u63A5\u7FFB\u8BD1\uFF08\u7EDD\u4E0D\u4E0E\u6B63\u6587\u51B2\u7A81\uFF09\uFF1B\u4EE5 / \u5F00\u5934\u8868\u793A\u7ED9\u7A0B\u5E8F\u4E0B\u6307\u4EE4\u3002",
@@ -4420,6 +4878,7 @@ var HELP_LINES = [
   "  /file <\u8DEF\u5F84>      \u7FFB\u8BD1\u672C\u5730\u6587\u4EF6\uFF08\u53EF\u8DDF\u65B9\u5411\u6307\u4EE4\uFF0C\u5982 /file README.md /\u7FFB\u8BD1\u6210\u82F1\u6587\uFF09",
   "  /status           \u67E5\u770B\u4F9B\u5E94\u5546\u3001\u6A21\u578B\u3001\u65B9\u5411\u3001\u6587\u4F53\u4E0E\u53EF\u8FDE\u901A\u6A21\u578B\u72B6\u6001",
   "  /clear            \u6E05\u7A7A\u5F53\u524D\u4F1A\u8BDD\u4E0A\u4E0B\u6587",
+  "  /update           \u68C0\u67E5\u5E76\u81EA\u52A8\u66F4\u65B0\u5230\u6700\u65B0\u7248\u672C\uFF08\u652F\u6301 /update check\u3001/update --force\uFF09",
   "  /uninstall        \u6E05\u7406\u672C\u5730\u6B8B\u7559\u7F13\u5B58\u5E76\u67E5\u770B\u5B8C\u6574\u5378\u8F7D\u65B9\u5F0F",
   "  /help             \u663E\u793A\u672C\u5E2E\u52A9",
   "  /exit             \u9000\u51FA\uFF08Ctrl+D \u540C\u6837\u9000\u51FA\uFF09",
@@ -4716,6 +5175,15 @@ async function handleSlashCommand(line, ctx, signal) {
       await ctx.switchProvider(arg || void 0);
       return { exit: false };
     }
+    case "/update":
+    case "/upgrade":
+    case "/\u66F4\u65B0":
+      if (ctx.runUpdate) {
+        await ctx.runUpdate(rest, signal);
+      } else {
+        await runSelfUpdate({ io: ctx.io, args: rest, signal });
+      }
+      return { exit: false };
     case "/uninstall":
       await printUninstallGuide(ctx.io, { cleanCache: true });
       return { exit: false };
@@ -4809,6 +5277,10 @@ var SLASH_COMPLETIONS = [
   "/file",
   "/status",
   "/clear",
+  "/update",
+  "/update check",
+  "/update --force",
+  "/\u66F4\u65B0",
   "/uninstall",
   "/exit",
   "/\u6C49\u8BD1\u82F1",
@@ -5303,9 +5775,6 @@ var Session = class {
   }
 };
 
-// src/version.ts
-var VERSION = "0.6.0";
-
 // src/cli.ts
 async function readAll(stream) {
   const chunks = [];
@@ -5651,6 +6120,7 @@ async function main(deps) {
     const printMode = Boolean(options.print) || Boolean(options.clip) || !stdinIsTTY || Boolean(options.input);
     const timeoutMs = parseTimeout(options.timeout ?? deps.env.FY_CLI_TIMEOUT_MS);
     const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
+    const explicitProbeConcurrency = deps.probeConcurrency !== void 0 || Boolean(deps.env.FY_CLI_PROBE_CONCURRENCY?.trim());
     const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
     const startupProbeLimit = parseProbeLimit(deps.env.FY_CLI_PROBE_LIMIT);
     const ggufOption = options.gguf?.trim() || deps.env.FY_GGUF_PATH?.trim() || void 0;
@@ -5825,6 +6295,7 @@ async function main(deps) {
     const probes = new ProbeStore({ persist: false });
     const savePrefs = async (_next) => {
     };
+    const effectiveProbeConcurrency = (provider) => !explicitProbeConcurrency && isLocalProviderId(provider.id) ? 1 : probeConcurrency;
     const selectorDeps = {
       io,
       client: dynamicClient,
@@ -5834,7 +6305,7 @@ async function main(deps) {
       prefs,
       savePrefs,
       interactive,
-      probeConcurrency,
+      probeConcurrency: effectiveProbeConcurrency(currentProvider),
       probeTimeoutMs
     };
     const runStartupProbe = async (targetExplicitModel) => {
@@ -5943,6 +6414,7 @@ async function main(deps) {
           pendingCleanup = bridged.cleanup ?? null;
         }
         currentProvider = bridgedNext;
+        selectorDeps.probeConcurrency = effectiveProbeConcurrency(bridgedNext);
         clients = createClientsForProvider(bridgedNext, io, deps, timeoutMs, probeTimeoutMs);
         const nextDiscovery = await runStartupProbe(bridgedModel);
         if (nextDiscovery.reachable.length === 0) {
@@ -5950,6 +6422,7 @@ async function main(deps) {
           });
           warn(io, `\u672A\u4ECE ${bridgedNext.name} \u68C0\u6D4B\u5230\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u5DF2\u4FDD\u6301\u539F\u4F9B\u5E94\u5546\uFF08${prevProvider.name}\uFF09\u3002`);
           currentProvider = prevProvider;
+          selectorDeps.probeConcurrency = effectiveProbeConcurrency(prevProvider);
           clients = prevClients;
           catalog.setModels(prevModels);
           await probes.replaceAll(prevRecords);
@@ -5965,6 +6438,7 @@ async function main(deps) {
         await pendingCleanup?.().catch(() => {
         });
         currentProvider = prevProvider;
+        selectorDeps.probeConcurrency = effectiveProbeConcurrency(prevProvider);
         clients = prevClients;
         catalog.setModels(prevModels);
         await probes.replaceAll(prevRecords);
@@ -5997,7 +6471,14 @@ async function main(deps) {
       }),
       switchProvider: switchToProvider,
       savePrefs,
-      writeClipboard: deps.writeClipboardImpl ?? writeClipboard
+      writeClipboard: deps.writeClipboardImpl ?? writeClipboard,
+      runUpdate: (args, signal) => runSelfUpdate({
+        io,
+        args,
+        signal,
+        env: deps.env,
+        fetchImpl: deps.fetchImpl
+      })
     };
     return await runRepl({
       io,

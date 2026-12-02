@@ -39,6 +39,7 @@ describe('/help', () => {
     expect(text).toContain('再正式一点');
     expect(text).toContain('/model');
     expect(text).toContain('/clear');
+    expect(text).toContain('/update');
     expect(text).toContain('隐私');
     expect(ctx.selectModel).not.toHaveBeenCalled();
   });
@@ -223,6 +224,19 @@ describe('/to, /lang and /swap', () => {
 
     await handleSlashCommand('/uninstall', ctx);
     expect(stderr.text()).toContain('npm uninstall -g @haji-mi/fy-ai-cli');
+  });
+
+  it('routes /update, /upgrade, and /更新 to runUpdate handler', async () => {
+    const runUpdate = vi.fn(async () => {});
+    const { ctx } = makeContext({ runUpdate });
+
+    await handleSlashCommand('/update', ctx);
+    await handleSlashCommand('/upgrade check', ctx);
+    await handleSlashCommand('/更新 --force', ctx);
+
+    expect(runUpdate).toHaveBeenNthCalledWith(1, [], undefined);
+    expect(runUpdate).toHaveBeenNthCalledWith(2, ['check'], undefined);
+    expect(runUpdate).toHaveBeenNthCalledWith(3, ['--force'], undefined);
   });
 
   it('copies the latest translation via /copy and toggles sliding context via /context', async () => {

@@ -476,13 +476,75 @@ export interface ManagedServerHandle {
   cleanup: () => Promise<void>;
 }
 
+export interface LlamaVramConfig {
+  ctxSize: number;
+  gpuLayers: string;
+  parallel?: number;
+  kvCacheType?: string;
+  flashAttn?: string;
+}
+
+export function resolveLlamaVramConfig(env: NodeJS.ProcessEnv = process.env): LlamaVramConfig {
+  const rawCtx = Number(env.FY_LLAMA_CTX);
+  const ctxSize = Number.isInteger(rawCtx) && rawCtx >= 512 && rawCtx <= 262_144 ? rawCtx : 8192;
+
+  const rawNgl = env.FY_LLAMA_NGL?.trim();
+  const gpuLayers = rawNgl && /^(?:auto|all|\d+)$/i.test(rawNgl) ? rawNgl : 'auto';
+
+  const rawParallel = Number(env.FY_LLAMA_PARALLEL);
+  const parallel =
+    Number.isInteger(rawParallel) && rawParallel >= 1 && rawParallel <= 16 ? rawParallel : undefined;
+
+  const rawKv = env.FY_LLAMA_KV_TYPE?.trim().toLowerCase();
+  const kvCacheType =
+    rawKv && /^(?:f32|f16|bf16|q8_0|q4_0|q4_1|iq4_nl|q5_0|q5_1)$/.test(rawKv) ? rawKv : undefined;
+
+  const rawFa = env.FY_LLAMA_FLASH_ATTN?.trim().toLowerCase();
+  let flashAttn: string | undefined;
+  if (rawFa === 'on' || rawFa === '1' || rawFa === 'true') flashAttn = 'on';
+  else if (rawFa === 'off' || rawFa === '0' || rawFa === 'false') flashAttn = 'off';
+  else if (rawFa === 'auto') flashAttn = 'auto';
+
+  return { ctxSize, gpuLayers, parallel, kvCacheType, flashAttn };
+}
+
 export type SpawnLlamaServerFn = (options: {
   binary: string;
   ggufPath: string;
   port: number;
   ctxSize: number;
   gpuLayers: string;
+  parallel?: number;
+  kvCacheType?: string;
+  flashAttn?: string;
 }) => { pid?: number; kill: () => void };
+
+export function buildLlamaServerArgs(options: {
+  ggufPath: string;
+  port: number;
+  ctxSize: number;
+  gpuLayers: string;
+  parallel?: number;
+  kvCacheType?: string;
+  flashAttn?: string;
+}): string[] {
+  const args = [
+    '-m',
+    options.ggufPath,
+    '--host',
+    '127.0.0.1',
+    '--port',
+    String(options.port),
+    '-ngl',
+    options.gpuLayers,
+    '-c',
+    String(options.ctxSize),
+  ];
+  if (options.parallel !== undefined) args.push('-np', String(options.parallel));
+  if (options.kvCacheType) args.push('-ctk', options.kvCacheType, '-ctv', options.kvCacheType);
+  if (options.flashAttn) args.push('-fa', options.flashAttn);
+  return args;
+}
 
 function defaultSpawnLlamaServer(options: {
   binary: string;
@@ -490,23 +552,11 @@ function defaultSpawnLlamaServer(options: {
   port: number;
   ctxSize: number;
   gpuLayers: string;
+  parallel?: number;
+  kvCacheType?: string;
+  flashAttn?: string;
 }): { pid?: number; kill: () => void } {
-  const child = spawn(
-    options.binary,
-    [
-      '-m',
-      options.ggufPath,
-      '--host',
-      '127.0.0.1',
-      '--port',
-      String(options.port),
-      '-ngl',
-      options.gpuLayers,
-      '-c',
-      String(options.ctxSize),
-    ],
-    { windowsHide: true, stdio: 'ignore' },
-  );
+  const child = spawn(options.binary, buildLlamaServerArgs(options), { windowsHide: true, stdio: 'ignore' });
   return {
     pid: child.pid,
     kill: () => {
@@ -526,6 +576,10 @@ export async function launchManagedLlamaServer(options: {
   preferredPort?: number;
   ctxSize?: number;
   gpuLayers?: string;
+  parallel?: number;
+  kvCacheType?: string;
+  flashAttn?: string;
+  env?: NodeJS.ProcessEnv;
   silent?: boolean;
   startupTimeoutMs?: number;
   fetchImpl?: FetchLike;
@@ -534,21 +588,33 @@ export async function launchManagedLlamaServer(options: {
 }): Promise<ManagedServerHandle> {
   const fetchImpl: FetchLike = options.fetchImpl ?? ((url, init) => fetch(url, init));
   const spawnServer = options.spawnServer ?? defaultSpawnLlamaServer;
+  const vram = resolveLlamaVramConfig(options.env);
+  const ctxSize = options.ctxSize ?? vram.ctxSize;
+  const gpuLayers = options.gpuLayers ?? vram.gpuLayers;
+  const parallel = options.parallel ?? vram.parallel;
+  const kvCacheType = options.kvCacheType ?? vram.kvCacheType;
+  const flashAttn = options.flashAttn ?? vram.flashAttn;
   const port = await findFreePort(options.preferredPort ?? 8080);
   const baseUrl = `http://127.0.0.1:${port}/v1`;
   const healthUrl = `http://127.0.0.1:${port}/health`;
   const modelDisplay = path.basename(options.ggufPath);
 
   if (!options.silent) {
-    dim(options.io, `正在通过 llama.cpp（llama-server）加载 ${modelDisplay}（端口 ${port}）…`);
+    dim(
+      options.io,
+      `正在通过 llama.cpp（llama-server）加载 ${modelDisplay}（端口 ${port} · ctx=${ctxSize} · ngl=${gpuLayers}）…`,
+    );
   }
 
   const proc = spawnServer({
     binary: options.binary,
     ggufPath: options.ggufPath,
     port,
-    ctxSize: options.ctxSize ?? 8192,
-    gpuLayers: options.gpuLayers ?? 'auto',
+    ctxSize,
+    gpuLayers,
+    parallel,
+    kvCacheType,
+    flashAttn,
   });
 
   const cleanup = async (): Promise<void> => {
@@ -681,6 +747,13 @@ export async function ensureLmStudioBridge(options: LmStudioBridgeOptions): Prom
     endpointModels = await probeEndpointModels(activeBaseUrl, fetchImpl, 5000);
     if (endpointModels) {
       const resolvedModel = selectedLoaded ?? pickPreferredLocalModel(endpointModels, options.preferredModel);
+      const unloadOnExit = /^(?:1|true|yes)$/i.test((options.env ?? process.env).FY_LOCAL_UNLOAD_ON_EXIT ?? '');
+      const cleanup =
+        unloadOnExit && autoLoaded && selectedLoaded
+          ? async (): Promise<void> => {
+              await runLms(lmsBin, ['unload', selectedLoaded], 10_000).catch(() => {});
+            }
+          : undefined;
       return {
         baseUrl: activeBaseUrl,
         modelId: resolvedModel,
@@ -688,6 +761,7 @@ export async function ensureLmStudioBridge(options: LmStudioBridgeOptions): Prom
         kernelLabel: 'LM Studio',
         autoStarted,
         autoLoaded,
+        cleanup,
       };
     }
   }
@@ -765,6 +839,7 @@ export async function ensureLocalBridge(options: LocalBridgeOptions): Promise<Lm
       binary: llamaBin,
       preferredPort,
       silent,
+      env,
       fetchImpl,
       spawnServer: options.spawnLlamaServer,
     });
@@ -851,6 +926,7 @@ export async function ensureLocalBridge(options: LocalBridgeOptions): Promise<Lm
           binary: llamaBin,
           preferredPort: Number(env.FY_LOCAL_PORT ?? 8080) || 8080,
           silent,
+          env,
           fetchImpl,
           spawnServer: options.spawnLlamaServer,
         });
@@ -966,6 +1042,7 @@ export async function ensureLocalBridge(options: LocalBridgeOptions): Promise<Lm
         binary: llamaBin,
         preferredPort: Number(env.FY_LOCAL_PORT ?? 8080) || 8080,
         silent,
+        env,
         fetchImpl,
         spawnServer: options.spawnLlamaServer,
       });

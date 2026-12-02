@@ -412,6 +412,10 @@ describe('REPL error handling', () => {
     const [ctxHits] = completeSlashInput('/con');
     expect(ctxHits).toContain('/context on');
     expect(ctxHits).toContain('/context off');
+    const [updateHits] = completeSlashInput('/upd');
+    expect(updateHits).toContain('/update');
+    expect(updateHits).toContain('/update check');
+    expect(updateHits).toContain('/update --force');
   });
 
   it('collects """ multiline blocks verbatim including leading slash lines', async () => {

@@ -50,6 +50,7 @@ import { Session } from './session.js';
 import { TranslationService } from './translate.js';
 import { resolveEffectivePrefs } from './turn.js';
 import { printUninstallGuide } from './uninstall.js';
+import { runSelfUpdate } from './update.js';
 import { VERSION } from './version.js';
 import { clearScreen, createIO, dim, info, success, warn, type IO } from './ui.js';
 import type { CommandContext } from './commands.js';
@@ -552,6 +553,8 @@ export async function main(deps: CliDeps): Promise<number> {
     const printMode = Boolean(options.print) || Boolean(options.clip) || !stdinIsTTY || Boolean(options.input);
     const timeoutMs = parseTimeout(options.timeout ?? deps.env.FY_CLI_TIMEOUT_MS);
     const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
+    const explicitProbeConcurrency =
+      deps.probeConcurrency !== undefined || Boolean(deps.env.FY_CLI_PROBE_CONCURRENCY?.trim());
     const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
     const startupProbeLimit = parseProbeLimit(deps.env.FY_CLI_PROBE_LIMIT);
 
@@ -784,6 +787,8 @@ export async function main(deps: CliDeps): Promise<number> {
     const catalog = new ModelCatalog(dynamicClient, { persist: false });
     const probes = new ProbeStore({ persist: false });
     const savePrefs = async (_next: Preferences): Promise<void> => {};
+    const effectiveProbeConcurrency = (provider: ResolvedProvider): number =>
+      !explicitProbeConcurrency && isLocalProviderId(provider.id) ? 1 : probeConcurrency;
     const selectorDeps: SelectorDeps = {
       io,
       client: dynamicClient,
@@ -793,7 +798,7 @@ export async function main(deps: CliDeps): Promise<number> {
       prefs,
       savePrefs,
       interactive,
-      probeConcurrency,
+      probeConcurrency: effectiveProbeConcurrency(currentProvider),
       probeTimeoutMs,
     };
 
@@ -910,12 +915,14 @@ export async function main(deps: CliDeps): Promise<number> {
           pendingCleanup = bridged.cleanup ?? null;
         }
         currentProvider = bridgedNext;
+        selectorDeps.probeConcurrency = effectiveProbeConcurrency(bridgedNext);
         clients = createClientsForProvider(bridgedNext, io, deps, timeoutMs, probeTimeoutMs);
         const nextDiscovery = await runStartupProbe(bridgedModel);
         if (nextDiscovery.reachable.length === 0) {
           await pendingCleanup?.().catch(() => {});
           warn(io, `未从 ${bridgedNext.name} 检测到可连通模型，已保持原供应商（${prevProvider.name}）。`);
           currentProvider = prevProvider;
+          selectorDeps.probeConcurrency = effectiveProbeConcurrency(prevProvider);
           clients = prevClients;
           catalog.setModels(prevModels);
           await probes.replaceAll(prevRecords);
@@ -930,6 +937,7 @@ export async function main(deps: CliDeps): Promise<number> {
       } catch (error) {
         await pendingCleanup?.().catch(() => {});
         currentProvider = prevProvider;
+        selectorDeps.probeConcurrency = effectiveProbeConcurrency(prevProvider);
         clients = prevClients;
         catalog.setModels(prevModels);
         await probes.replaceAll(prevRecords);
@@ -966,6 +974,14 @@ export async function main(deps: CliDeps): Promise<number> {
       switchProvider: switchToProvider,
       savePrefs,
       writeClipboard: deps.writeClipboardImpl ?? writeClipboard,
+      runUpdate: (args, signal) =>
+        runSelfUpdate({
+          io,
+          args,
+          signal,
+          env: deps.env,
+          fetchImpl: deps.fetchImpl,
+        }),
     };
 
     return await runRepl({

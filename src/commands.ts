@@ -11,6 +11,7 @@ import { PROVIDER_PRESETS } from './providers.js';
 import type { Session } from './session.js';
 import { executeSlashIntent, swapSessionDirection, type TurnContext } from './turn.js';
 import { printUninstallGuide } from './uninstall.js';
+import { runSelfUpdate } from './update.js';
 import { dim, heading, info, success, warn, type IO } from './ui.js';
 
 export interface ActiveProviderInfo {
@@ -34,6 +35,7 @@ export interface CommandContext {
   savePrefs?: (prefs: Preferences) => Promise<void>;
   turnCtx?: TurnContext;
   writeClipboard?: (text: string) => Promise<void>;
+  runUpdate?: (args: readonly string[], signal?: AbortSignal) => Promise<void>;
 }
 
 export interface CommandResult {
@@ -73,6 +75,7 @@ const HELP_LINES = [
   '  /file <路径>      翻译本地文件（可跟方向指令，如 /file README.md /翻译成英文）',
   '  /status           查看供应商、模型、方向、文体与可连通模型状态',
   '  /clear            清空当前会话上下文',
+  '  /update           检查并自动更新到最新版本（支持 /update check、/update --force）',
   '  /uninstall        清理本地残留缓存并查看完整卸载方式',
   '  /help             显示本帮助',
   '  /exit             退出（Ctrl+D 同样退出）',
@@ -407,6 +410,16 @@ export async function handleSlashCommand(
       await ctx.switchProvider(arg || undefined);
       return { exit: false };
     }
+
+    case '/update':
+    case '/upgrade':
+    case '/更新':
+      if (ctx.runUpdate) {
+        await ctx.runUpdate(rest, signal);
+      } else {
+        await runSelfUpdate({ io: ctx.io, args: rest, signal });
+      }
+      return { exit: false };
 
     case '/uninstall':
       await printUninstallGuide(ctx.io, { cleanCache: true });
