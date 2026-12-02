@@ -3237,24 +3237,128 @@ function formatEnvSetupHints(provider) {
   }
   return lines;
 }
-async function promptProviderConfig(io, options = {}) {
-  heading(io, options.headingText ?? "fy \xB7 \u914D\u7F6E\u6A21\u578B\u4F9B\u5E94\u5546\uFF08\u9ED8\u8BA4\u63A8\u8350 NVIDIA Build\uFF09");
-  dim(io, "\u9ED8\u8BA4\u63A8\u8350\u4F7F\u7528 NVIDIA Build / NIM\uFF08\u514D\u8D39\u9886\u53D6\u4E2A\u4EBA Key\uFF1Ahttps://build.nvidia.com\uFF09\uFF0C\u4E5F\u652F\u6301\u5207\u6362\u6216\u81EA\u5B9A\u4E49\u5176\u4ED6 OpenAI \u517C\u5BB9\u4F9B\u5E94\u5546\u3002");
-  dim(io, "\u4F60\u7684 API Key \u4EC5\u5728\u672C\u6B21\u4F1A\u8BDD\u5185\u5B58\u4E2D\u751F\u6548\uFF0C\u4E0D\u4F1A\u5199\u5165\u672C\u5730\u78C1\u76D8\u3002");
-  let presetId;
+function discoverReadyProviders(env, options = {}) {
+  const ready = [];
+  if (options.hasLocalLmStudio) {
+    const lmsPreset = findProviderPreset("lmstudio");
+    const modelLabel = options.localModelHint?.trim() || "HY-MT / \u672C\u5730 GGUF";
+    ready.push({
+      provider: {
+        id: lmsPreset.id,
+        name: lmsPreset.name,
+        baseUrl: lmsPreset.baseUrl,
+        apiKey: "",
+        requiresKey: false,
+        envKey: lmsPreset.envKey
+      },
+      badge: `\u26A1 \u672C\u5730\u79BB\u7EBF \xB7 ${modelLabel}`,
+      summary: "LM Studio \u81EA\u52A8\u6865\u63A5\uFF0C\u514D Key \u79BB\u7EBF\u6BEB\u79D2\u7EA7\u54CD\u5E94"
+    });
+  }
+  for (const preset of PROVIDER_PRESETS) {
+    if (!preset.baseUrl || !preset.requiresKey) continue;
+    const key = firstNonEmpty(options.sessionKeys?.[preset.id], env[preset.envKey]);
+    if (!key) continue;
+    ready.push({
+      provider: {
+        id: preset.id,
+        name: preset.name,
+        baseUrl: preset.baseUrl,
+        apiKey: key,
+        requiresKey: true,
+        envKey: preset.envKey
+      },
+      badge: `\u2601\uFE0F \u4E91\u7AEF \xB7 ${preset.name.replace(/（默认推荐）/, "")}`,
+      summary: `\u5DF2\u5C31\u7EEA\uFF08\u81EA\u52A8\u590D\u7528 ${preset.envKey}\uFF09`
+    });
+  }
+  return ready;
+}
+function resolveQuickProvider(name, env, sessionKeys = {}) {
+  const preset = findProviderPreset(name);
+  if (!preset) {
+    const validIds = PROVIDER_PRESETS.map((p) => p.id).join(" / ");
+    throw new FyError("usage", `\u672A\u77E5\u6A21\u578B\u4F9B\u5E94\u5546\uFF1A${name}`, {
+      hint: `\u53EF\u9009\u4F9B\u5E94\u5546\uFF1A${validIds}\uFF08\u672C\u5730 HY-MT \u53EF\u7528 hy / lmstudio\uFF09\u3002`
+    });
+  }
+  if (!preset.baseUrl) return { preset, resolved: null };
+  const apiKey = firstNonEmpty(sessionKeys[preset.id], env[preset.envKey], env.FY_API_KEY);
+  if (preset.requiresKey && !apiKey) {
+    return { preset, resolved: null };
+  }
+  return {
+    preset,
+    resolved: {
+      id: preset.id,
+      name: preset.name,
+      baseUrl: preset.baseUrl,
+      apiKey: preset.requiresKey ? apiKey : "",
+      requiresKey: preset.requiresKey,
+      envKey: preset.envKey
+    }
+  };
+}
+async function promptQuickLaunch(io, candidates, options = {}) {
+  heading(io, "fy \xB7 \u9009\u62E9\u7FFB\u8BD1\u5F15\u64CE");
+  dim(io, "\u76F4\u63A5\u56DE\u8F66\u9ED8\u8BA4\u9009\u7B2C 1 \u9879\uFF1B\u4F1A\u8BDD\u4E2D\u968F\u65F6\u53EF\u7528 /model \u6216 /hy \u4E00\u952E\u5207\u6362\u3002");
+  const OTHER_VALUE = "__other__";
+  let picked;
   try {
-    presetId = await select({
-      message: "\u8BF7\u9009\u62E9\u6A21\u578B\u4F9B\u5E94\u5546\uFF08\u76F4\u63A5\u56DE\u8F66\u9ED8\u8BA4\u4F7F\u7528 NVIDIA Build / NIM\uFF09",
-      default: "nvidia",
+    picked = await select({
+      message: "\u9009\u62E9\u672C\u6B21\u4F7F\u7528\u7684\u7FFB\u8BD1\u5F15\u64CE\uFF08\u2191\u2193 \u9009\u62E9\uFF0C\u56DE\u8F66\u786E\u8BA4\uFF09",
+      default: candidates[0]?.provider.id ?? OTHER_VALUE,
       pageSize: 10,
-      choices: PROVIDER_PRESETS.map((preset2) => ({
-        name: preset2.name,
-        value: preset2.id,
-        description: preset2.description
-      }))
+      choices: [
+        ...candidates.map((item) => ({
+          name: `${item.badge}\uFF08${item.summary}\uFF09`,
+          value: item.provider.id
+        })),
+        {
+          name: "\u2699 \u5176\u4ED6\u5185\u7F6E / \u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9\u4F9B\u5E94\u5546\u2026",
+          value: OTHER_VALUE,
+          description: "DeepSeek / OpenAI / \u7845\u57FA\u6D41\u52A8 / OpenRouter / Ollama / \u81EA\u5B9A\u4E49 Base URL"
+        }
+      ]
     });
   } catch {
     return null;
+  }
+  if (picked === OTHER_VALUE) {
+    return await promptProviderConfig(io, {
+      headingText: "fy \xB7 \u9009\u62E9\u6216\u81EA\u5B9A\u4E49\u5176\u4ED6\u4F9B\u5E94\u5546",
+      env: options.env,
+      sessionKeys: options.sessionKeys
+    });
+  }
+  const matched = candidates.find((item) => item.provider.id === picked);
+  return matched ? matched.provider : null;
+}
+async function promptProviderConfig(io, options = {}) {
+  const env = options.env ?? process.env;
+  const sessionKeys = options.sessionKeys ?? {};
+  heading(io, options.headingText ?? "fy \xB7 \u914D\u7F6E\u6A21\u578B\u4F9B\u5E94\u5546\uFF08\u9ED8\u8BA4\u63A8\u8350 NVIDIA Build\uFF09");
+  dim(io, "\u5DF2\u914D\u7F6E\u73AF\u5883\u53D8\u91CF\u6216\u514D Key \u7684\u672C\u5730\u4F9B\u5E94\u5546\u4F1A\u81EA\u52A8\u590D\u7528\uFF0C\u65E0\u9700\u91CD\u590D\u8F93\u5165\u5BC6\u94A5\u3002");
+  let presetId = options.preselectedId ?? "";
+  if (!presetId) {
+    try {
+      presetId = await select({
+        message: "\u8BF7\u9009\u62E9\u6A21\u578B\u4F9B\u5E94\u5546\uFF08\u2191\u2193 \u9009\u62E9\uFF0C\u56DE\u8F66\u786E\u8BA4\uFF09",
+        default: "nvidia",
+        pageSize: 10,
+        choices: PROVIDER_PRESETS.map((preset2) => {
+          const hasExistingKey = Boolean(firstNonEmpty(sessionKeys[preset2.id], env[preset2.envKey]));
+          const tag = !preset2.requiresKey ? preset2.id === "custom" ? "" : " \xB7 \u514D Key" : hasExistingKey ? ` \xB7 \u5DF2\u5C31\u7EEA\uFF08\u590D\u7528 ${preset2.envKey}\uFF09` : "";
+          return {
+            name: `${preset2.name}${tag}`,
+            value: preset2.id,
+            description: preset2.description
+          };
+        })
+      });
+    } catch {
+      return null;
+    }
   }
   const preset = findProviderPreset(presetId);
   let baseUrl = preset.baseUrl;
@@ -3277,18 +3381,25 @@ async function promptProviderConfig(io, options = {}) {
       return null;
     }
   }
+  const existingKey = firstNonEmpty(sessionKeys[preset.id], env[preset.envKey]);
   let apiKey = "";
+  let reusedKey = false;
   try {
     if (preset.requiresKey) {
-      if (preset.docsUrl) dim(io, `\u83B7\u53D6 API Key\uFF1A${preset.docsUrl}`);
+      if (existingKey && !options.forcePromptKey) {
+        apiKey = existingKey;
+        reusedKey = true;
+      } else {
+        if (preset.docsUrl) dim(io, `\u83B7\u53D6 API Key\uFF1A${preset.docsUrl}`);
+        apiKey = (await password({
+          message: `\u8BF7\u8F93\u5165 ${preset.name} API Key\uFF08\u8F93\u5165\u5185\u5BB9\u5DF2\u9690\u85CF\uFF09`,
+          mask: "*",
+          validate: (value) => value.trim() ? true : "API Key \u4E0D\u80FD\u4E3A\u7A7A"
+        })).trim();
+      }
+    } else if (preset.id === "custom") {
       apiKey = (await password({
-        message: `\u8BF7\u8F93\u5165 ${preset.name} API Key\uFF08\u8F93\u5165\u5185\u5BB9\u5DF2\u9690\u85CF\uFF09`,
-        mask: "*",
-        validate: (value) => value.trim() ? true : "API Key \u4E0D\u80FD\u4E3A\u7A7A"
-      })).trim();
-    } else {
-      apiKey = (await password({
-        message: `\u8BF7\u8F93\u5165 API Key\uFF08\u82E5 ${preset.name} \u65E0\u9700\u9274\u6743\u53EF\u76F4\u63A5\u56DE\u8F66\u8DF3\u8FC7\uFF09`,
+        message: "\u8BF7\u8F93\u5165 API Key\uFF08\u82E5\u81EA\u5B9A\u4E49\u670D\u52A1\u65E0\u9700\u9274\u6743\u53EF\u76F4\u63A5\u56DE\u8F66\u8DF3\u8FC7\uFF09",
         mask: "*"
       })).trim();
     }
@@ -3303,9 +3414,15 @@ async function promptProviderConfig(io, options = {}) {
     requiresKey: preset.requiresKey,
     envKey: preset.envKey
   };
-  success(io, `\u5DF2\u914D\u7F6E\u672C\u6B21\u4F1A\u8BDD\u4F9B\u5E94\u5546\uFF1A${resolved.name}\uFF08${resolved.baseUrl}\uFF09`);
-  dim(io, "\u63D0\u793A\uFF1A\u5982\u9700\u4E0B\u6B21\u6253\u5F00\u514D\u624B\u52A8\u8F93\u5165\uFF0C\u53EF\u5C06\u5176\u914D\u7F6E\u4E3A\u7CFB\u7EDF\u73AF\u5883\u53D8\u91CF\uFF1A");
-  for (const hint of formatEnvSetupHints(resolved)) dim(io, `  ${hint}`);
+  if (reusedKey) {
+    success(io, `\u5DF2\u5207\u6362\u5230 ${resolved.name}\uFF08\u81EA\u52A8\u590D\u7528 ${resolved.envKey}\uFF09`);
+  } else {
+    success(io, `\u5DF2\u914D\u7F6E\u672C\u6B21\u4F1A\u8BDD\u4F9B\u5E94\u5546\uFF1A${resolved.name}\uFF08${resolved.baseUrl}\uFF09`);
+    if (preset.requiresKey || preset.id === "custom") {
+      dim(io, "\u63D0\u793A\uFF1A\u5982\u9700\u4E0B\u6B21\u6253\u5F00\u514D\u624B\u52A8\u8F93\u5165\uFF0C\u53EF\u5C06\u5176\u914D\u7F6E\u4E3A\u7CFB\u7EDF\u73AF\u5883\u53D8\u91CF\uFF1A");
+      for (const hint of formatEnvSetupHints(resolved)) dim(io, `  ${hint}`);
+    }
+  }
   info(io, "");
   return resolved;
 }
@@ -3658,10 +3775,12 @@ var HELP_LINES = [
   "  /\u4FDD\u7559\u4EE3\u7801\u548C\u53D8\u91CF\u540D\u4E0D\u7FFB\u8BD1     \u6DFB\u52A0\u4FDD\u7559\u89C4\u5219",
   "",
   "\u7CFB\u7EDF\u547D\u4EE4\uFF1A",
-  "  /provider         \u5207\u6362\u5185\u7F6E\u6216\u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9\u6A21\u578B\u4F9B\u5E94\u5546\uFF08/provider list \u67E5\u770B\u5217\u8868\uFF09",
-  "  /model            \u4ECE\u672C\u6B21\u53EF\u8FDE\u901A\u6A21\u578B\u4E2D\u641C\u7D22\u5E76\u5207\u6362",
-  "  /model refresh    \u91CD\u65B0\u62C9\u53D6\u5E76\u6D4B\u8BD5\u6A21\u578B\u8FDE\u901A\u6027\uFF08\u4EC5\u4FDD\u7559\u53EF\u8FDE\u901A\u6A21\u578B\uFF09",
+  "  /model            \u7EDF\u4E00\u9009\u6A21\u9762\u677F\uFF08\u5F53\u524D\u6A21\u578B + \u4E00\u952E\u8DE8\u6E90\u5207\u672C\u5730 HY-MT / \u4E91\u7AEF\uFF09",
+  "  /model <\u5173\u952E\u8BCD>    \u6309\u5173\u952E\u8BCD\u76F4\u63A5\u5207\u6362\u6A21\u578B\uFF08\u5982 /model qwen\u3001/model hy\uFF09",
+  "  /model refresh    \u91CD\u65B0\u62C9\u53D6\u5E76\u6D4B\u8BD5\u5F53\u524D\u4F9B\u5E94\u5546\u5168\u90E8\u6A21\u578B",
   "  /model test       \u91CD\u65B0\u6D4B\u8BD5\u5F53\u524D\u6A21\u578B\u8FDE\u901A\u6027",
+  "  /hy (\u6216 /local)   \u4E00\u952E\u79D2\u5207\u672C\u5730 LM Studio / HY-MT \u79BB\u7EBF\u7FFB\u8BD1\u6A21\u578B",
+  "  /provider [\u540D\u79F0]  \u5207\u6362\u4F9B\u5E94\u5546\uFF08\u5982 /provider nvidia\uFF0C\u590D\u7528\u5DF2\u6709 Key \u514D\u91CD\u8F93\uFF1B/provider list \u67E5\u770B\u5217\u8868\uFF09",
   "  /preset           \u5217\u51FA\u6587\u4F53\u9884\u8BBE",
   "  /preset <\u540D\u79F0>    \u5E94\u7528\u6587\u4F53\u9884\u8BBE",
   "  /preset save <\u540D\u79F0> \u5C06\u5F53\u524D\u6587\u4F53\u4FDD\u5B58\u4E3A\u672C\u6B21\u4F1A\u8BDD\u9884\u8BBE",
@@ -3888,8 +4007,39 @@ async function handleSlashCommand(line, ctx, signal) {
         await ctx.retestModel();
         return { exit: false };
       }
-      const selected = await ctx.selectModel({ refresh: arg === "refresh" });
+      if (arg === "refresh") {
+        const selected2 = await ctx.selectModel({ refresh: true });
+        if (!selected2) dim(ctx.io, "\u672A\u66F4\u6539\u6A21\u578B\u3002");
+        return { exit: false };
+      }
+      const query = rest.join(" ").trim();
+      const selected = await ctx.selectModel(query ? { query } : { refresh: false });
       if (!selected) dim(ctx.io, "\u672A\u66F4\u6539\u6A21\u578B\u3002");
+      return { exit: false };
+    }
+    case "/hy":
+    case "/hymt":
+    case "/local":
+    case "/lms":
+    case "/lmstudio": {
+      if (!ctx.switchProvider) {
+        warn(ctx.io, "\u5F53\u524D\u4E0A\u4E0B\u6587\u4E0D\u652F\u6301\u4EA4\u4E92\u5207\u6362\u4F9B\u5E94\u5546\u3002");
+        return { exit: false };
+      }
+      await ctx.switchProvider("lmstudio");
+      return { exit: false };
+    }
+    case "/nvidia":
+    case "/deepseek":
+    case "/openai":
+    case "/siliconflow":
+    case "/openrouter":
+    case "/ollama": {
+      if (!ctx.switchProvider) {
+        warn(ctx.io, "\u5F53\u524D\u4E0A\u4E0B\u6587\u4E0D\u652F\u6301\u4EA4\u4E92\u5207\u6362\u4F9B\u5E94\u5546\u3002");
+        return { exit: false };
+      }
+      await ctx.switchProvider(command.slice(1));
       return { exit: false };
     }
     case "/provider":
@@ -3900,14 +4050,14 @@ async function handleSlashCommand(line, ctx, signal) {
           const urlPart = preset.baseUrl ? preset.baseUrl : "\u81EA\u5B9A\u4E49 Base URL";
           info(ctx.io, `  ${preset.id.padEnd(12)} ${preset.name} \xB7 ${urlPart} \xB7 \u73AF\u5883\u53D8\u91CF ${preset.envKey}`);
         }
-        dim(ctx.io, "\u76F4\u63A5\u8F93\u5165 /provider \u53EF\u5728\u5F53\u524D\u4F1A\u8BDD\u4E2D\u4EA4\u4E92\u5207\u6362\u6216\u81EA\u5B9A\u4E49\u4F9B\u5E94\u5546\u3002");
+        dim(ctx.io, "\u76F4\u63A5\u8F93\u5165 /provider \u6216 /provider <\u540D\u79F0>\uFF08\u5982 /provider nvidia\u3001/hy\uFF09\u53EF\u4E00\u6B65\u5207\u6362\u3002");
         return { exit: false };
       }
       if (!ctx.switchProvider) {
         warn(ctx.io, "\u5F53\u524D\u4E0A\u4E0B\u6587\u4E0D\u652F\u6301\u4EA4\u4E92\u5207\u6362\u4F9B\u5E94\u5546\u3002");
         return { exit: false };
       }
-      await ctx.switchProvider();
+      await ctx.switchProvider(arg || void 0);
       return { exit: false };
     }
     case "/uninstall":
@@ -3970,8 +4120,13 @@ var SLASH_COMPLETIONS = [
   "/model",
   "/model refresh",
   "/model test",
+  "/hy",
+  "/nvidia",
+  "/deepseek",
   "/provider",
   "/provider list",
+  "/provider nvidia",
+  "/provider lmstudio",
   "/lang",
   "/to",
   "/swap",
@@ -4038,7 +4193,7 @@ async function runRepl(deps) {
   const providerName = commandCtx.getProvider?.().name;
   heading(io, providerName ? `fy \xB7 AI \u7FFB\u8BD1\uFF08${providerName}\uFF09` : "fy \xB7 AI \u7FFB\u8BD1");
   info(io, `\u6A21\u578B\uFF1A${currentModel ?? "\u672A\u9009\u62E9"}${latencyText}${poolText} \xB7 \u5F53\u524D\u65B9\u5411\uFF1A${directionText}`);
-  dim(io, '\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u4E0D\u5E26 / \u76F4\u63A5\u7FFB\u8BD1\uFF0C\u52A0 / \u4E0B\u6307\u4EE4\uFF08Tab \u81EA\u52A8\u8865\u5168\uFF0C\u8F93\u5165 """ \u8FDB\u5165\u591A\u884C\u6A21\u5F0F\uFF0C/help \u67E5\u770B\u5E2E\u52A9\uFF09');
+  dim(io, "\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u4E0D\u5E26 / \u76F4\u63A5\u7FFB\u8BD1\uFF0C\u52A0 / \u4E0B\u6307\u4EE4\uFF08/model \u7EDF\u4E00\u6362\u6A21\u578B\uFF0C/hy \u79D2\u5207\u672C\u5730\uFF0CTab \u8865\u5168\uFF0C/help \u5E2E\u52A9\uFF09");
   sessionDivider(io);
   info(io, "");
   const rl = readline.createInterface({
@@ -4210,7 +4365,7 @@ async function runRepl(deps) {
 }
 
 // src/selector.ts
-import { search } from "@inquirer/prompts";
+import { search, select as select2 } from "@inquirer/prompts";
 function describeRecord(record) {
   if (!record) return STATUS_LABELS.unverified;
   const latency = record.latencyMs !== void 0 ? ` \xB7 ${record.latencyMs}ms` : "";
@@ -4284,11 +4439,26 @@ async function probeAndFilterModels(deps, options = {}) {
   }
   return result;
 }
+var SWITCH_PREFIX2 = "__switch__:";
+var ACTION_REFRESH = "__refresh__";
+var ACTION_PROVIDER = "__provider__";
 async function selectModel(deps, options = {}) {
   if (!deps.interactive) {
     throw new FyError("config", "\u5F53\u524D\u4E0D\u662F\u4EA4\u4E92\u5F0F\u7EC8\u7AEF\uFF0C\u65E0\u6CD5\u6253\u5F00\u6A21\u578B\u9009\u62E9\u5668", {
       hint: "\u7528 -m <\u6A21\u578BID> \u6307\u5B9A\u6A21\u578B\uFF0C\u6216\u5728\u7EC8\u7AEF\u91CC\u76F4\u63A5\u8FD0\u884C fy\u3002"
     });
+  }
+  const query = options.query?.trim() ?? "";
+  const quickTargets = deps.getQuickSwitchTargets?.() ?? [];
+  if (query && deps.onSwitchProvider) {
+    const qLower = query.toLowerCase();
+    const matchedTarget = quickTargets.find(
+      (item) => item.provider.id === qLower || item.provider.id === "lmstudio" && ["hy", "hymt", "hy-mt", "lms", "local", "\u672C\u5730"].includes(qLower) || item.badge.toLowerCase().includes(qLower)
+    );
+    if (matchedTarget && !deps.catalog.current().some((m) => m.id.toLowerCase().includes(qLower))) {
+      const switched = await deps.onSwitchProvider(matchedTarget.provider.id);
+      return switched ? deps.prefs.model : null;
+    }
   }
   if (options.refresh || deps.catalog.current().length === 0) {
     await probeAndFilterModels(deps, { signal: options.signal });
@@ -4296,40 +4466,120 @@ async function selectModel(deps, options = {}) {
   const models = deps.catalog.current();
   if (models.length === 0) {
     throw new FyError("model", "\u5F53\u524D\u6CA1\u6709\u53EF\u8FDE\u901A\u7684\u6A21\u578B", {
-      hint: "\u8FD0\u884C /model refresh \u91CD\u65B0\u68C0\u6D4B\u6A21\u578B\u8FDE\u901A\u6027\uFF0C\u6216\u68C0\u67E5\u7F51\u7EDC\u4E0E\u5BC6\u94A5\u914D\u7F6E\u3002"
+      hint: "\u8FD0\u884C /model refresh \u91CD\u65B0\u68C0\u6D4B\u6A21\u578B\u8FDE\u901A\u6027\uFF0C\u6216\u8FD0\u884C /provider \u5207\u6362\u4F9B\u5E94\u5546\u3002"
     });
   }
   const records = await deps.probes.all();
   const ordered = sortByLatency(models, records);
-  dim(deps.io, `\u5F53\u524D\u4F1A\u8BDD\u4FDD\u7559 ${ordered.length} \u4E2A\u53EF\u8FDE\u901A\u6A21\u578B\uFF08\u6309\u5EF6\u8FDF\u4ECE\u4F4E\u5230\u9AD8\u6392\u5E8F\uFF09`);
+  let displayModels = ordered;
+  if (query) {
+    const matched = searchModels(ordered, query);
+    if (matched.length === 0) {
+      warn(deps.io, `\u5F53\u524D\u4F9B\u5E94\u5546\u4E0B\u672A\u627E\u5230\u5339\u914D\u300C${query}\u300D\u7684\u53EF\u8FDE\u901A\u6A21\u578B\u3002`);
+      dim(deps.io, "\u53EF\u8F93\u5165 /model \u67E5\u770B\u7EDF\u4E00\u5217\u8868\uFF0C\u6216 /model refresh \u63A2\u6D4B\u5168\u90E8\u6A21\u578B\u3002");
+      return null;
+    }
+    if (matched.length === 1 && matched[0]) {
+      const targetId = matched[0].id;
+      deps.prefs.model = targetId;
+      await deps.savePrefs(deps.prefs);
+      const record2 = records[targetId];
+      const latency2 = record2?.latencyMs !== void 0 ? `\uFF08${record2.latencyMs}ms\uFF09` : "";
+      success(deps.io, `\u5DF2\u5207\u6362\u6A21\u578B\uFF1A${targetId}${latency2}`);
+      return targetId;
+    }
+    displayModels = matched;
+    dim(deps.io, `\u627E\u5230 ${matched.length} \u4E2A\u5339\u914D\u300C${query}\u300D\u7684\u6A21\u578B\uFF0C\u8BF7\u9009\u62E9\uFF1A`);
+  } else {
+    dim(deps.io, `\u5F53\u524D\u4F9B\u5E94\u5546\u53EF\u8FDE\u901A\u6A21\u578B ${ordered.length} \u4E2A\uFF08\u2191\u2193 \u9009\u62E9\uFF0C\u56DE\u8F66\u4E00\u6B65\u5207\u6362\uFF09`);
+  }
   let selected;
   if (deps.promptSearch) {
-    selected = await deps.promptSearch(ordered, records);
+    selected = await deps.promptSearch(displayModels, records);
   } else {
-    try {
-      selected = await search({
-        message: "\u9009\u62E9\u672C\u6B21\u4F1A\u8BDD\u53EF\u8FDE\u901A\u6A21\u578B\uFF08\u53EF\u8F93\u5165\u6A21\u578B ID \u6216\u63D0\u4F9B\u65B9\u7B5B\u9009\uFF09",
-        pageSize: 15,
-        source: (term) => {
-          const filtered = term && term.trim() ? searchModels(ordered, term) : ordered;
-          return filtered.slice(0, 200).map((model) => ({
-            name: model.id,
-            value: model.id,
-            description: `${model.ownedBy ?? "unknown"} \xB7 ${describeRecord(records[model.id])}`
-          }));
+    const quickChoices = query ? [] : [
+      ...quickTargets.map((item) => ({
+        name: `${item.badge}\uFF08${item.summary}\uFF09`,
+        value: `${SWITCH_PREFIX2}${item.provider.id}`,
+        description: "\u4E00\u952E\u8DE8\u6E90\u5207\u6362\uFF0C\u514D\u91CD\u590D\u8F93\u5165\u5BC6\u94A5"
+      })),
+      {
+        name: "\u21BB \u5237\u65B0\u5E76\u63A2\u6D4B\u5F53\u524D\u4F9B\u5E94\u5546\u5168\u90E8\u6A21\u578B",
+        value: ACTION_REFRESH,
+        description: "\u7B49\u540C\u4E8E /model refresh"
+      },
+      ...deps.onSwitchProvider ? [
+        {
+          name: "\u2699 \u5207\u6362\u6216\u81EA\u5B9A\u4E49\u5176\u4ED6\u4F9B\u5E94\u5546\u2026",
+          value: ACTION_PROVIDER,
+          description: "\u7B49\u540C\u4E8E /provider"
         }
-      });
+      ] : []
+    ];
+    const modelChoices = displayModels.map((model) => {
+      const activeMark = model.id === deps.prefs.model ? "\u25CF " : "  ";
+      return {
+        name: `${activeMark}${model.id}  [${describeRecord(records[model.id])}]`,
+        value: model.id,
+        description: `${model.ownedBy ?? "unknown"} \xB7 ${describeRecord(records[model.id])}`
+      };
+    });
+    const totalCount = modelChoices.length + quickChoices.length;
+    try {
+      if (totalCount <= 15) {
+        selected = await select2({
+          message: "\u9009\u62E9\u7FFB\u8BD1\u6A21\u578B\u6216\u5207\u6362\u5F15\u64CE\uFF08\u2191\u2193 \u9009\u62E9\uFF0C\u56DE\u8F66\u786E\u8BA4\uFF09",
+          default: deps.prefs.model ?? displayModels[0]?.id,
+          pageSize: 15,
+          choices: [...modelChoices, ...quickChoices]
+        });
+      } else {
+        selected = await search({
+          message: "\u9009\u62E9\u7FFB\u8BD1\u6A21\u578B\u6216\u8F93\u5165\u5173\u952E\u8BCD\u7B5B\u9009\uFF08\u6E05\u7A7A\u8F93\u5165\u53EF\u770B\u5FEB\u6377\u8DE8\u6E90\u5207\u6362\uFF09",
+          pageSize: 15,
+          source: (term) => {
+            const cleanedTerm = (term ?? "").trim();
+            if (!cleanedTerm) {
+              return [...quickChoices, ...modelChoices.slice(0, 180)];
+            }
+            const lower = cleanedTerm.toLowerCase();
+            const matchedQuick = quickChoices.filter(
+              (c) => c.name.toLowerCase().includes(lower) || c.value.toLowerCase().includes(lower)
+            );
+            const filtered = searchModels(displayModels, cleanedTerm).slice(0, 180).map((model) => {
+              const activeMark = model.id === deps.prefs.model ? "\u25CF " : "  ";
+              return {
+                name: `${activeMark}${model.id}  [${describeRecord(records[model.id])}]`,
+                value: model.id,
+                description: `${model.ownedBy ?? "unknown"} \xB7 ${describeRecord(records[model.id])}`
+              };
+            });
+            return [...matchedQuick, ...filtered];
+          }
+        });
+      }
     } catch {
       return null;
     }
   }
   if (!selected) return null;
+  if (selected === ACTION_REFRESH) {
+    return await selectModel(deps, { refresh: true, signal: options.signal });
+  }
+  if (selected === ACTION_PROVIDER && deps.onSwitchProvider) {
+    const switched = await deps.onSwitchProvider(void 0);
+    return switched ? deps.prefs.model : null;
+  }
+  if (selected.startsWith(SWITCH_PREFIX2) && deps.onSwitchProvider) {
+    const targetId = selected.slice(SWITCH_PREFIX2.length);
+    const switched = await deps.onSwitchProvider(targetId);
+    return switched ? deps.prefs.model : null;
+  }
   deps.prefs.model = selected;
   await deps.savePrefs(deps.prefs);
   const record = records[selected];
   const latency = record?.latencyMs !== void 0 ? `\uFF08${record.latencyMs}ms\uFF09` : "";
   success(deps.io, `\u5DF2\u5207\u6362\u6A21\u578B\uFF1A${selected}${latency}`);
-  dim(deps.io, paint(deps.io, "dim", "\u5217\u8868\u4E2D\u4EC5\u5305\u542B\u672C\u6B21\u542F\u52A8/\u5237\u65B0\u65F6\u9A8C\u8BC1\u53EF\u8FDE\u901A\u7684\u6A21\u578B\u3002"));
   return selected;
 }
 async function retestCurrentModel(deps, signal) {
@@ -4770,14 +5020,42 @@ async function main(deps) {
     clearScreen(io);
     await clearPersistedState();
     const promptProviderFn = deps.promptProviderImpl ?? promptProviderConfig;
+    const promptQuickLaunchFn = deps.promptQuickLaunchImpl ?? promptQuickLaunch;
+    const sessionKeys = {};
+    const rememberProviderKey = (provider) => {
+      if (provider?.apiKey) {
+        registerSecret(provider.apiKey);
+        sessionKeys[provider.id] = provider.apiKey;
+      }
+    };
+    rememberProviderKey(activeProvider);
+    const hasLocalLmStudio = deps.detectLocalLmsImpl ? deps.detectLocalLmsImpl() : !deps.fetchImpl && Boolean(findLmsExecutable(deps.env));
+    const hasExplicitProviderSelection = Boolean(
+      options.hy || options.provider || options.baseUrl || options.apiKey || deps.env.FY_PROVIDER || deps.env.FY_BASE_URL || deps.env.FY_CLI_BASE_URL || deps.env.FY_API_KEY
+    );
+    if (!hasExplicitProviderSelection) {
+      const readyCandidates = discoverReadyProviders(deps.env, {
+        hasLocalLmStudio,
+        sessionKeys
+      });
+      if (readyCandidates.length >= 2 || readyCandidates.length === 1 && !activeProvider) {
+        activeProvider = await promptQuickLaunchFn(io, readyCandidates, { env: deps.env, sessionKeys });
+        if (!activeProvider) {
+          throw new FyError("config", "\u672A\u5B8C\u6210\u4F9B\u5E94\u5546\u914D\u7F6E", {
+            hint: "\u91CD\u65B0\u8FD0\u884C fy \u9009\u62E9\u7FFB\u8BD1\u5F15\u64CE\uFF0C\u6216\u76F4\u63A5\u7528 fy --hy \u542F\u52A8\u672C\u5730 HY-MT\u3002"
+          });
+        }
+        rememberProviderKey(activeProvider);
+      }
+    }
     if (!activeProvider) {
-      activeProvider = await promptProviderFn(io);
+      activeProvider = await promptProviderFn(io, { env: deps.env, sessionKeys });
       if (!activeProvider) {
         throw new FyError("config", "\u672A\u5B8C\u6210\u4F9B\u5E94\u5546\u914D\u7F6E", {
           hint: "\u91CD\u65B0\u8FD0\u884C fy \u9009\u62E9\u6216\u81EA\u5B9A\u4E49\u4F9B\u5E94\u5546\uFF0C\u6216\u5148\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF\uFF08\u5982 NVIDIA_API_KEY / DEEPSEEK_API_KEY / FY_BASE_URL + FY_API_KEY\uFF09\u3002"
         });
       }
-      if (activeProvider.apiKey) registerSecret(activeProvider.apiKey);
+      rememberProviderKey(activeProvider);
     }
     let resolvedExplicitModel = explicitModel;
     const bridgedStartup = await bridgeProviderIfNeeded(activeProvider, resolvedExplicitModel, false);
@@ -4875,6 +5153,73 @@ async function main(deps) {
     prefs.onboarded = true;
     const selectModelFn = deps.selectModelImpl ?? selectModel;
     const session = new Session(prefs);
+    const switchToProvider = async (targetId) => {
+      let nextProvider = null;
+      if (targetId) {
+        const quick = resolveQuickProvider(targetId, deps.env, sessionKeys);
+        if (quick.resolved) {
+          nextProvider = quick.resolved;
+        } else {
+          nextProvider = await promptProviderFn(io, {
+            headingText: `fy \xB7 \u914D\u7F6E ${quick.preset.name}`,
+            preselectedId: quick.preset.id,
+            env: deps.env,
+            sessionKeys
+          });
+        }
+      } else {
+        nextProvider = await promptProviderFn(io, {
+          headingText: "fy \xB7 \u5207\u6362\u6216\u81EA\u5B9A\u4E49\u6A21\u578B\u4F9B\u5E94\u5546",
+          env: deps.env,
+          sessionKeys
+        });
+      }
+      if (!nextProvider) {
+        dim(io, "\u5DF2\u53D6\u6D88\u5207\u6362\u4F9B\u5E94\u5546\u3002");
+        return false;
+      }
+      rememberProviderKey(nextProvider);
+      const prevProvider = currentProvider;
+      const prevClients = clients;
+      const prevModels = catalog.current();
+      const prevRecords = await probes.all();
+      let bridgedNext = nextProvider;
+      let bridgedModel = null;
+      try {
+        if (nextProvider.id === "lmstudio") {
+          const bridged = await bridgeProviderIfNeeded(nextProvider, null, false);
+          bridgedNext = bridged.provider;
+          bridgedModel = bridged.modelId;
+        }
+        currentProvider = bridgedNext;
+        clients = createClientsForProvider(bridgedNext, io, deps, timeoutMs, probeTimeoutMs);
+        const nextDiscovery = await runStartupProbe(bridgedModel);
+        if (nextDiscovery.reachable.length === 0) {
+          warn(io, `\u672A\u4ECE ${bridgedNext.name} \u68C0\u6D4B\u5230\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u5DF2\u4FDD\u6301\u539F\u4F9B\u5E94\u5546\uFF08${prevProvider.name}\uFF09\u3002`);
+          currentProvider = prevProvider;
+          clients = prevClients;
+          catalog.setModels(prevModels);
+          await probes.replaceAll(prevRecords);
+          return false;
+        }
+        const fastest = nextDiscovery.reachable[0]?.model.id ?? null;
+        session.prefs.model = fastest;
+        success(io, `\u5DF2\u5207\u6362\u4F9B\u5E94\u5546\u4E3A ${bridgedNext.name}\uFF0C\u5F53\u524D\u6A21\u578B\uFF1A${fastest ?? "\u672A\u9009\u62E9"}`);
+        return true;
+      } catch (error) {
+        currentProvider = prevProvider;
+        clients = prevClients;
+        catalog.setModels(prevModels);
+        await probes.replaceAll(prevRecords);
+        reportError(io, error, secrets);
+        warn(io, `\u5207\u6362\u4F9B\u5E94\u5546\u5931\u8D25\uFF0C\u5DF2\u6062\u590D\u539F\u4F9B\u5E94\u5546\uFF08${prevProvider.name}\uFF09\u3002`);
+        return false;
+      }
+    };
+    selectorDeps.getQuickSwitchTargets = () => discoverReadyProviders(deps.env, { hasLocalLmStudio, sessionKeys }).filter(
+      (candidate) => candidate.provider.id !== currentProvider.id
+    );
+    selectorDeps.onSwitchProvider = switchToProvider;
     const commands = {
       io,
       session,
@@ -4890,50 +5235,7 @@ async function main(deps) {
         hasKey: Boolean(currentProvider.apiKey),
         requiresKey: currentProvider.requiresKey
       }),
-      switchProvider: async () => {
-        const nextProvider = await promptProviderFn(io, { headingText: "fy \xB7 \u5207\u6362\u6216\u81EA\u5B9A\u4E49\u6A21\u578B\u4F9B\u5E94\u5546" });
-        if (!nextProvider) {
-          dim(io, "\u5DF2\u53D6\u6D88\u5207\u6362\u4F9B\u5E94\u5546\u3002");
-          return false;
-        }
-        if (nextProvider.apiKey) registerSecret(nextProvider.apiKey);
-        const prevProvider = currentProvider;
-        const prevClients = clients;
-        const prevModels = catalog.current();
-        const prevRecords = await probes.all();
-        let bridgedNext = nextProvider;
-        let bridgedModel = null;
-        try {
-          if (nextProvider.id === "lmstudio") {
-            const bridged = await bridgeProviderIfNeeded(nextProvider, null, false);
-            bridgedNext = bridged.provider;
-            bridgedModel = bridged.modelId;
-          }
-          currentProvider = bridgedNext;
-          clients = createClientsForProvider(bridgedNext, io, deps, timeoutMs, probeTimeoutMs);
-          const nextDiscovery = await runStartupProbe(bridgedModel);
-          if (nextDiscovery.reachable.length === 0) {
-            warn(io, `\u672A\u4ECE ${bridgedNext.name} \u68C0\u6D4B\u5230\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u5DF2\u4FDD\u6301\u539F\u4F9B\u5E94\u5546\uFF08${prevProvider.name}\uFF09\u3002`);
-            currentProvider = prevProvider;
-            clients = prevClients;
-            catalog.setModels(prevModels);
-            await probes.replaceAll(prevRecords);
-            return false;
-          }
-          const fastest = nextDiscovery.reachable[0]?.model.id ?? null;
-          session.prefs.model = fastest;
-          success(io, `\u5DF2\u5207\u6362\u4F9B\u5E94\u5546\u4E3A ${bridgedNext.name}\uFF0C\u5F53\u524D\u6A21\u578B\uFF1A${fastest ?? "\u672A\u9009\u62E9"}`);
-          return true;
-        } catch (error) {
-          currentProvider = prevProvider;
-          clients = prevClients;
-          catalog.setModels(prevModels);
-          await probes.replaceAll(prevRecords);
-          reportError(io, error, secrets);
-          warn(io, `\u5207\u6362\u4F9B\u5E94\u5546\u5931\u8D25\uFF0C\u5DF2\u6062\u590D\u539F\u4F9B\u5E94\u5546\uFF08${prevProvider.name}\uFF09\u3002`);
-          return false;
-        }
-      },
+      switchProvider: switchToProvider,
       savePrefs,
       writeClipboard: deps.writeClipboardImpl ?? writeClipboard
     };
