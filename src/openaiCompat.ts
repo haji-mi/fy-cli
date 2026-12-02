@@ -173,15 +173,25 @@ export class OpenAICompatClient implements ModelClient {
 
   async listModels(signal?: AbortSignal): Promise<ModelInfo[]> {
     const payload = await this.requestJson('GET', '/models', undefined, signal);
-    const data = (payload as { data?: unknown }).data;
-    if (!Array.isArray(data)) {
+    const root = payload as { data?: unknown; models?: unknown };
+    const list = Array.isArray(root.data) ? root.data : Array.isArray(root.models) ? root.models : null;
+    if (!list) {
       throw new FyError('api', '模型目录返回格式异常（缺少 data 数组）');
     }
     const models: ModelInfo[] = [];
-    for (const entry of data) {
-      const item = entry as { id?: unknown; owned_by?: unknown };
-      if (typeof item?.id === 'string' && item.id.trim()) {
-        models.push({ id: item.id.trim(), ownedBy: typeof item.owned_by === 'string' ? item.owned_by : null });
+    for (const entry of list) {
+      if (typeof entry === 'string' && entry.trim()) {
+        models.push({ id: entry.trim(), ownedBy: null });
+        continue;
+      }
+      const item = entry as { id?: unknown; model?: unknown; name?: unknown; owned_by?: unknown };
+      const id =
+        (typeof item?.id === 'string' && item.id.trim()) ||
+        (typeof item?.model === 'string' && item.model.trim()) ||
+        (typeof item?.name === 'string' && item.name.trim()) ||
+        '';
+      if (id) {
+        models.push({ id, ownedBy: typeof item?.owned_by === 'string' ? item.owned_by : null });
       }
     }
     return models;

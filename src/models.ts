@@ -4,7 +4,7 @@ import { readJson, writeJsonAtomic } from './jsonStore.js';
 import { FyError, isFyError, type ErrorCode } from './errors.js';
 import type { ModelClient, ModelInfo } from './nvidia.js';
 import { buildProbeMessages, probeOutputAcceptable, probeSample } from './prompts.js';
-import { isHyMtModel } from './localBridge.js';
+import { isSpecializedMtModel } from './localBridge.js';
 import { stripTranslationDecorations } from './translate.js';
 
 export const CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
@@ -16,7 +16,7 @@ const NON_CHAT_MODEL_PATTERN =
   /(?:^|[/\-_.])(?:embed|embeddings?|rerank(?:er)?|bge|e5|nvclip|colbert|whisper|tts|stt|speech|transcribe|parakeet|riva|canary|fastpitch|hifigan|audio|dall-?e|stable-?diffusion|sdxl|flux|imagen|cosmos|edify|trellis|corrdiff|fourcastnet|alphafold|esmfold|diffdock|molmim|genmol|paligemma|grounding-?dino|kosmos|deplot|neva|ocr|paddleocr|nv-?ingest|moderation|guard|shield|reward|nemoguard|aegis|jailbreak|safety|topic-?control|parse)(?:$|[/\-_.0-9])/i;
 
 const PRIORITY_CHAT_PATTERNS: readonly RegExp[] = [
-  /hy-?mt|hunyuan-?mt/i,
+  /hy-?mt|hunyuan-?mt|translategemma|towerinstruct|alma-|aya-?expanse/i,
   /qwen/i,
   /deepseek/i,
   /gpt-?(?:4|5|o)/i,
@@ -47,14 +47,14 @@ export function modelTranslationPriority(modelId: string): number {
     }
   }
   if (/instruct|chat/i.test(modelId)) score += 10;
-  if (!isHyMtModel(modelId) && TINY_MODEL_PATTERN.test(modelId)) score -= 30;
+  if (!isSpecializedMtModel(modelId) && TINY_MODEL_PATTERN.test(modelId)) score -= 30;
   return score;
 }
 
 export function effectiveModelRankLatency(modelId: string, latencyMs: number | undefined): number {
   const base = latencyMs ?? Number.MAX_SAFE_INTEGER;
   if (base === Number.MAX_SAFE_INTEGER) return base;
-  return !isHyMtModel(modelId) && TINY_MODEL_PATTERN.test(modelId) ? base + TINY_MODEL_LATENCY_PENALTY_MS : base;
+  return !isSpecializedMtModel(modelId) && TINY_MODEL_PATTERN.test(modelId) ? base + TINY_MODEL_LATENCY_PENALTY_MS : base;
 }
 
 export type ModelStatus = 'verified' | 'unverified' | 'unavailable' | 'invalid';

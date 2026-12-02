@@ -39,6 +39,12 @@ describe('stripTranslationDecorations', () => {
     expect(result.text).toBe('你好，世界');
     expect(result.warnings).toEqual([]);
   });
+
+  it('strips <think> and <thought> reasoning blocks emitted by local thinking models', () => {
+    const raw = '<think>\nLet me translate this carefully.\n</think>\n你好，世界';
+    expect(stripTranslationDecorations(raw).text).toBe('你好，世界');
+    expect(stripTranslationDecorations('<thought>internal</thought>译文：Hello').text).toBe('Hello');
+  });
 });
 
 describe('cleanTranslation', () => {

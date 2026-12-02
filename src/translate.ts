@@ -16,6 +16,7 @@ export interface CleanResult {
   warnings: string[];
 }
 
+const THINK_BLOCK = /<(?:think|thought|reasoning)>[\s\S]*?<\/(?:think|thought|reasoning)>\s*/gi;
 const LABEL_PREFIX =
   /^(?:(?:以下|下面|这)?(?:是)?(?:[^：:\n]{0,12})?(?:译文|翻译结果|翻译|译|translation|translated(?:\s+text)?)\s*[:：])\s*/i;
 const COURTESY_PREFIX = /^(?:当然|好的|抱歉|对不起|sure|certainly|of course|here you go)[，,。.!！\s]+/i;
@@ -31,6 +32,11 @@ const QUOTE_PAIRS: [string, string][] = [
 export function stripTranslationDecorations(raw: string): CleanResult {
   const warnings: string[] = [];
   let text = raw.trim();
+
+  if (THINK_BLOCK.test(text)) {
+    THINK_BLOCK.lastIndex = 0;
+    text = text.replace(THINK_BLOCK, '').trim();
+  }
 
   const fenced = FENCE.exec(text);
   if (fenced && fenced[1] !== undefined) {

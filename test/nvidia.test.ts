@@ -207,6 +207,16 @@ describe('NvidiaClient.listModels', () => {
     ]);
   });
 
+  it('also accepts llama.cpp/Ollama-style models array responses', async () => {
+    const { client: c } = client(async () =>
+      jsonResponse({ models: [{ name: 'Hy-MT3-1.8B-Q8_0.gguf' }, { model: 'qwen2.5:7b' }] }),
+    );
+    expect(await c.listModels()).toEqual([
+      { id: 'Hy-MT3-1.8B-Q8_0.gguf', ownedBy: null },
+      { id: 'qwen2.5:7b', ownedBy: null },
+    ]);
+  });
+
   it('raises api error when data is missing', async () => {
     const { client: c } = client(async () => jsonResponse({ object: 'list' }));
     await expect(c.listModels()).rejects.toMatchObject({ code: 'api' });
