@@ -2,7 +2,7 @@
 
 会话式 AI 翻译命令行工具（终端里的轻量翻译工作台）：打开终端输入 `fy`，自动检测模型连通性并选用最快模型，进入默认「中⇄英」自动互译会话。**不带 `/` 的输入一律直接翻译，加 `/` 给程序下指令**，原文与译文、不同轮次之间清晰分区。
 
-> **重要说明（默认引导使用你自己的 NVIDIA API Key）**：本项目**不内置**任何作者的私人 API Key，也不经过第三方中转代理。默认引导你免费申请并使用自己的 **NVIDIA Build / NIM API**，同时也支持一键切换或自定义任意 OpenAI 兼容供应商（DeepSeek、OpenAI、硅基流动、OpenRouter、本地 Ollama 等）。
+> **重要说明（默认引导使用你自己的 NVIDIA API Key）**：本项目**不内置**任何作者的私人 API Key，也不经过第三方中转代理。默认引导你免费申请并使用自己的 **NVIDIA Build / NIM API**，同时也支持一键自动适配本地多内核离线推理（LM Studio、llama.cpp / llama-server、Ollama、vLLM、SGLang、LocalAI、Jan、TabbyAPI、Xinference）或自定义任意 OpenAI 兼容供应商（DeepSeek、OpenAI、硅基流动、OpenRouter 等）。
 
 ---
 
@@ -148,9 +148,12 @@ source ~/.zshrc
 | `openai` | OpenAI | `https://api.openai.com/v1` | `OPENAI_API_KEY` | 官方接口：<https://platform.openai.com/api-keys> |
 | `siliconflow` | 硅基流动 SiliconFlow | `https://api.siliconflow.cn/v1` | `SILICONFLOW_API_KEY` | 国内直连稳定：<https://cloud.siliconflow.cn> |
 | `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | 聚合全球主流模型：<https://openrouter.ai/keys> |
-| `lmstudio`（别名 `hy`/`lms`） | **LM Studio（本地 HY-MT / GGUF）** | 自动探测（默认 `1234`/`1235`） | 免 Key | 自动拉起本地 LM Studio 并加载 `hy-mt3-1.8b` 等 GGUF 模型，启用腾讯 HY-MT 原生提示词 |
-| `ollama` | Ollama（本地模型） | `http://127.0.0.1:11434/v1` | 免 Key | 本地离线运行：<https://ollama.com> |
-| `custom` | **自定义供应商** | 任意 OpenAI 兼容地址 | `FY_BASE_URL` + `FY_API_KEY` | 接入任意第三方中转 / 自建 vLLM / OneAPI |
+| `local`（别名 `hy`/`hymt`） | **本地推理自动适配（多内核）** | 自动扫描本机运行中内核 / `FY_LOCAL_URL` | 免 Key | 自动探测 LM Studio / llama.cpp / Ollama / vLLM / SGLang / Jan / TabbyAPI / Xinference，未启动时自动拉起 LM Studio 或 `llama-server` |
+| `llamacpp`（别名 `llama.cpp`/`llama`/`gguf`） | **llama.cpp / llama-server（本地 GGUF）** | `http://127.0.0.1:8080/v1`（自动兼容 `8081` 与 `/props`） | 免 Key | 连接运行中 `llama-server`，或用 `--gguf <模型.gguf>` 自动托管启停；自动剥离 `<think>` 思考块 |
+| `lmstudio`（别名 `lms`） | **LM Studio（本地 HY-MT / GGUF）** | 自动探测（默认 `1234`/`1235`） | 免 Key | 自动拉起本地 LM Studio 并加载 `hy-mt3-1.8b` 等 GGUF 模型，启用腾讯 HY-MT 原生提示词 |
+| `ollama` | Ollama（本地模型） | `http://127.0.0.1:11434/v1`（支持 `OLLAMA_HOST`） | 免 Key | 本地离线运行：<https://ollama.com> |
+| `vllm`（别名 `localai`） | vLLM / LocalAI（本地服务） | `http://127.0.0.1:8000/v1` | 免 Key | 本地高吞吐 OpenAI 兼容服务；另内置 `sglang`（30000）、`jan`（1337）、`tabby`（5000）、`xinference`（9997） |
+| `custom` | **自定义供应商** | 任意 OpenAI 兼容地址 | `FY_BASE_URL` + `FY_API_KEY` | 接入任意第三方中转 / 自建网关 / OneAPI |
 
 #### 自定义 OpenAI 兼容供应商配置方式
 
@@ -171,14 +174,23 @@ source ~/.zshrc
   ```
 - **通过启动参数临时指定**：
   ```bash
-  # 一键桥接本地 LM Studio / HY-MT 翻译模型（自动探测端口、拉起服务并加载 hy-mt 模型，免 Key 离线）：
+  # 一键自动适配本机推理内核（自动发现 LM Studio / llama.cpp / Ollama / vLLM / SGLang 等，免 Key 离线）：
+  fy --local
+  fy --local -p "Hello, how are you?"
+
+  # 一键优先桥接本地 HY-MT 翻译模型（不限 LM Studio 或 llama.cpp / Ollama）：
   fy --hy
-  fy --hy -p "Hello, how are you?"
   fy --hy -i paper.md -t zh --bilingual
 
-  # 自定义供应商或本地 Ollama：
-  fy --provider custom --base-url https://your-api.example.com/v1 --api-key sk-xxx
+  # 直接托管加载本地 GGUF 模型（自动拉起 llama-server，翻译结束后自动释放进程）：
+  fy --gguf D:\Model\tencent\Hy-MT3-1.8B-GGUF\Hy-MT3-1.8B-Q8_0.gguf -p "Hello, world!"
+
+  # 指定特定本地内核或自定义供应商：
+  fy --provider llamacpp
   fy --provider ollama
+  fy --provider vllm
+  fy --provider sglang
+  fy --provider custom --base-url https://your-api.example.com/v1 --api-key sk-xxx
   ```
 - **在会话中随时切换供应商**：
   直接输入 `/provider` 即可交互选择或自定义新供应商，并自动重新检测新供应商下的可连通模型；输入 `/provider list` 可查看所有内置供应商预设。
@@ -191,7 +203,7 @@ source ~/.zshrc
 
 直接输入 `fy` 启动：
 - 每次启动均为**全新纯会话态**：自动清屏、清理遗留旧缓存，不沿用历史状态；
-- 当本机同时检测到本地 LM Studio 与已配置 Key 的云端供应商时，直接输入 `fy` 会先弹出**极简 1 步选择菜单**（直接回车默认进入第 1 项本地离线 HY-MT，`↓` 回车切云端，免重复输入 Key）；
+- 当本机检测到运行中的本地推理内核（`llama.cpp` / `LM Studio` / `Ollama` / `vLLM` / `SGLang` 等）或已安装的本地运行时，与已配置 Key 的云端供应商并存时，直接输入 `fy` 会先弹出**极简 1 步选择菜单**（直接回车默认进入第 1 项本地离线引擎，`↓` 回车切云端，免重复输入 Key）；
 - 启动时自动跳过非对话模型（embedding / audio / image / guard 等），优先并发探测主流对话模型并执行双向复核；配置 `FY_MODEL` 或 `-m` 时直连探测单模型实现秒开；
 - 交互会话支持 **SSE 实时流式输出**、**斜杠命令 Tab 自动补全**、**`"""` 多行输入模式** 与 **跨段滑动上下文**（自动参考最近 2 轮以保持术语和人名一致）；
 - **黄金交互规则**：
@@ -243,8 +255,8 @@ Chinese to English
 | `/润色` / `/换个说法` | 基于上一版译文修改 |
 | `/重译` / `/重新翻译成英文` | 重译上一段原文 |
 | `/保留代码和变量名不翻译` | 添加保留规则 |
-| `/model` / `/model <关键词>` / `/model refresh` / `/model test` | 统一模型选择面板（同列表切本地 HY-MT 与云端）/ 按关键词一步直切 / 全量重测 / 重测当前模型 |
-| `/hy`（或 `/local`）/ `/nvidia` / `/deepseek` | 一行直切本地离线 HY-MT 或云端供应商（自动复用环境变量/本会话密钥，免重复输入） |
+| `/model` / `/model <关键词>` / `/model refresh` / `/model test` | 统一模型选择面板（同列表切本地多内核与云端）/ 按关键词一步直切 / 全量重测 / 重测当前模型 |
+| `/local`（或 `/hy`）/ `/llamacpp` / `/lmstudio` / `/ollama` / `/vllm` / `/sglang` / `/nvidia` / `/deepseek` | 一行直切任意本地推理内核或云端供应商（自动复用环境变量/本会话密钥，免重复输入） |
 | `/provider [名称]` / `/provider list` | 交互或一行切换供应商（如 `/provider nvidia`）/ 查看预设列表 |
 | `/preset` / `/preset <名称>` / `/preset save <名称>` | 列出、应用或保存本次会话文体预设 |
 | `/copy` / `/cp` | 复制最新一条译文到系统剪贴板 |
@@ -283,8 +295,10 @@ fy -i long.txt -m deepseek-chat --concurrency 3 --chunk-chars 4000 --resume
 
 | 参数 | 说明 |
 | --- | --- |
-| `--provider <name>` | 指定供应商：`nvidia` / `deepseek` / `openai` / `siliconflow` / `openrouter` / `lmstudio`（别名 `hy`/`lms`） / `ollama` / `custom` |
-| `--hy` | 一键桥接本地 LM Studio / HY-MT 翻译模型（自动探测端口、拉起服务并加载本地翻译模型） |
+| `--provider <name>` | 指定供应商：`nvidia` / `deepseek` / `openai` / `siliconflow` / `openrouter` / `local` / `llamacpp` / `lmstudio` / `ollama` / `vllm` / `sglang` / `jan` / `tabby` / `xinference` / `custom` |
+| `--local` | 一键自动适配本机推理内核（优先连运行中内核，未启动则自动拉起 LM Studio 或 `llama-server`） |
+| `--gguf <file>` | 直接通过 `llama.cpp`（`llama-server`）托管加载指定本地 `.gguf` 模型并在退出时自动清理进程 |
+| `--hy` | 一键桥接本地 HY-MT 翻译模型（自动适配 LM Studio / llama.cpp / Ollama 等本地内核） |
 | `--base-url <url>` | 指定自定义 OpenAI 兼容 API 基地址 |
 | `--api-key <key>` | 单次传入 API Key（不落盘；注意命令行参数可能留在 Shell 历史，建议优先使用环境变量） |
 | `-m, --model <id>` | 指定模型 ID（也可配 `FY_MODEL` 实现直连秒开） |
@@ -306,7 +320,7 @@ fy -i long.txt -m deepseek-chat --concurrency 3 --chunk-chars 4000 --resume
 | `--timeout <ms>` | 单次请求超时毫秒数（默认 `120000`） |
 | `--uninstall` | 清理本地残留缓存并显示完整卸载方式 |
 
-可选环境变量：`FY_PROVIDER`、`FY_BASE_URL`、`FY_API_KEY`、`FY_MODEL`（锁定默认模型并启用交互秒开）、`FY_TO`、`FY_PRESET`、`FY_GLOSSARY`、`FY_CLI_TIMEOUT_MS`、`FY_CLI_PROBE_TIMEOUT_MS`（启动单模型探测超时，默认 `10000`）、`FY_CLI_PROBE_CONCURRENCY`（启动探测并发数，1–16，默认 `6`）、`FY_CLI_PROBE_LIMIT`（启动最多探测候选模型数，默认 `24`，设 `0` 为全量探测）、`NO_COLOR=1`。
+可选环境变量：`FY_PROVIDER`、`FY_BASE_URL`、`FY_API_KEY`、`FY_MODEL`（锁定默认模型并启用交互秒开）、`FY_TO`、`FY_PRESET`、`FY_GLOSSARY`、`FY_LOCAL_URL`（自定义本地推理内核地址）、`FY_LLAMA_SERVER`（指定 `llama-server` 可执行文件路径）、`FY_GGUF_PATH`（默认本地 GGUF 模型路径）、`FY_LOCAL_MODELS_DIR`（本地 GGUF 扫描目录）、`FY_LOCAL_PORT`（托管 `llama-server` 首选端口，默认 `8080`）、`OLLAMA_HOST`、`FY_CLI_TIMEOUT_MS`、`FY_CLI_PROBE_TIMEOUT_MS`（启动单模型探测超时，默认 `10000`）、`FY_CLI_PROBE_CONCURRENCY`（启动探测并发数，1–16，默认 `6`）、`FY_CLI_PROBE_LIMIT`（启动最多探测候选模型数，默认 `24`，设 `0` 为全量探测）、`NO_COLOR=1`。
 
 ---
 

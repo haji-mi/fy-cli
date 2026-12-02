@@ -1538,14 +1538,30 @@ function mergeStyle(current, patch) {
 
 // src/localBridge.ts
 import { spawn as spawn2 } from "child_process";
-import { existsSync } from "fs";
+import { existsSync, readdirSync } from "fs";
+import net from "net";
 import os2 from "os";
 import path4 from "path";
-var HY_MT_MODEL_PATTERN = /(?:^|[/\-_.])(?:hy-?mt|hunyuan-?mt)(?:$|[/\-_.0-9])/i;
-var LOCAL_EMBEDDING_PATTERN = /(?:^|[/\-_.])(?:embed|embeddings?|rerank(?:er)?|bge|e5|nomic-embed)(?:$|[/\-_.0-9])/i;
+var HY_MT_MODEL_PATTERN = /(?:^|[/\\_. -])(?:hy-?mt|hunyuan-?mt)(?:$|[/\\_.0-9-])/i;
+var SPECIALIZED_MT_MODEL_PATTERN = /(?:^|[/\\_. -])(?:hy-?mt|hunyuan-?mt|translategemma|towerinstruct|tower-?|alma-?|aya-?expanse|aya-?23|nllb|madlad)(?:$|[/\\_.0-9-])/i;
+var LOCAL_EMBEDDING_PATTERN = /(?:^|[/\\_. -])(?:embed|embeddings?|rerank(?:er)?|bge|e5|nomic-embed|mxbai-embed|snowflake-arctic-embed)(?:$|[/\\_.0-9-])/i;
+var LOCAL_KERNEL_SPECS = [
+  { id: "lmstudio", label: "LM Studio", defaultPorts: [1234, 1235] },
+  { id: "llamacpp", label: "llama.cpp", defaultPorts: [8080, 8081] },
+  { id: "ollama", label: "Ollama", defaultPorts: [11434] },
+  { id: "vllm", label: "vLLM / LocalAI", defaultPorts: [8e3] },
+  { id: "sglang", label: "SGLang", defaultPorts: [3e4] },
+  { id: "jan", label: "Jan", defaultPorts: [1337] },
+  { id: "tabby", label: "TabbyAPI", defaultPorts: [5e3] },
+  { id: "xinference", label: "Xinference", defaultPorts: [9997] }
+];
 function isHyMtModel(modelId) {
   if (!modelId) return false;
   return HY_MT_MODEL_PATTERN.test(modelId.trim());
+}
+function isSpecializedMtModel(modelId) {
+  if (!modelId) return false;
+  return SPECIALIZED_MT_MODEL_PATTERN.test(modelId.trim());
 }
 function defaultRunLmsCommand(executable, args, timeoutMs = 6e4) {
   return new Promise((resolve2, reject) => {
@@ -1581,10 +1597,10 @@ function defaultRunLmsCommand(executable, args, timeoutMs = 6e4) {
     child.stdin?.end();
   });
 }
-function findLmsExecutable(env = process.env, platform = process.platform, exists2 = existsSync) {
-  const binaryName = platform === "win32" ? "lms.exe" : "lms";
-  const defaultBin = path4.join(os2.homedir(), ".lmstudio", "bin", binaryName);
-  if (exists2(defaultBin)) return defaultBin;
+function searchBinaryOnPath(binaryName, extraCandidates, env = process.env, platform = process.platform, exists2 = existsSync) {
+  for (const candidate of extraCandidates) {
+    if (candidate && exists2(candidate)) return candidate;
+  }
   const pathEnv = env.PATH ?? env.Path ?? "";
   const separator = platform === "win32" ? ";" : ":";
   for (const dir of pathEnv.split(separator)) {
@@ -1594,6 +1610,72 @@ function findLmsExecutable(env = process.env, platform = process.platform, exist
     if (exists2(candidate)) return candidate;
   }
   return null;
+}
+function findLmsExecutable(env = process.env, platform = process.platform, exists2 = existsSync) {
+  const binaryName = platform === "win32" ? "lms.exe" : "lms";
+  const defaultBin = path4.join(os2.homedir(), ".lmstudio", "bin", binaryName);
+  return searchBinaryOnPath(binaryName, [defaultBin], env, platform, exists2);
+}
+function findOllamaExecutable(env = process.env, platform = process.platform, exists2 = existsSync) {
+  const binaryName = platform === "win32" ? "ollama.exe" : "ollama";
+  const extras = platform === "win32" ? [path4.join(env.LOCALAPPDATA ?? path4.join(os2.homedir(), "AppData", "Local"), "Programs", "Ollama", binaryName)] : ["/usr/local/bin/ollama", "/opt/homebrew/bin/ollama"];
+  return searchBinaryOnPath(binaryName, extras, env, platform, exists2);
+}
+function findLlamaServerExecutable(env = process.env, platform = process.platform, exists2 = existsSync) {
+  const explicit = env.FY_LLAMA_SERVER?.trim();
+  if (explicit && exists2(explicit)) return explicit;
+  const binaryName = platform === "win32" ? "llama-server.exe" : "llama-server";
+  const extras = platform === "win32" ? [
+    path4.join(os2.homedir(), ".local", "bin", binaryName),
+    path4.join("C:\\Program Files\\llama.cpp", binaryName)
+  ] : [
+    path4.join(os2.homedir(), ".local", "bin", binaryName),
+    "/opt/homebrew/bin/llama-server",
+    "/usr/local/bin/llama-server"
+  ];
+  return searchBinaryOnPath(binaryName, extras, env, platform, exists2);
+}
+function detectInstalledLocalRuntimes(env = process.env, platform = process.platform, exists2 = existsSync) {
+  return {
+    lmstudio: findLmsExecutable(env, platform, exists2),
+    ollama: findOllamaExecutable(env, platform, exists2),
+    llamacpp: findLlamaServerExecutable(env, platform, exists2)
+  };
+}
+function discoverLocalGgufFiles(env = process.env, maxDepth = 3) {
+  const roots = [
+    env.FY_LOCAL_MODELS_DIR?.trim(),
+    path4.join(os2.homedir(), ".lmstudio", "models"),
+    path4.join(os2.homedir(), ".cache", "lm-studio", "models"),
+    path4.join(os2.homedir(), "models"),
+    process.platform === "win32" ? "D:\\Model" : ""
+  ].filter((dir) => Boolean(dir && existsSync(dir)));
+  const found = [];
+  const walk = (dir, depth) => {
+    if (depth > maxDepth || found.length >= 40) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path4.join(dir, entry.name);
+      if (entry.isFile() && /\.gguf$/i.test(entry.name) && !LOCAL_EMBEDDING_PATTERN.test(entry.name)) {
+        found.push(fullPath);
+      } else if (entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules") {
+        walk(fullPath, depth + 1);
+      }
+    }
+  };
+  for (const root of new Set(roots)) {
+    walk(root, 0);
+  }
+  return found.sort((a, b) => {
+    const scoreA = isHyMtModel(a) ? 2 : isSpecializedMtModel(a) ? 1 : 0;
+    const scoreB = isHyMtModel(b) ? 2 : isSpecializedMtModel(b) ? 1 : 0;
+    return scoreB - scoreA || a.localeCompare(b);
+  });
 }
 function parseLmsServerPort(output) {
   const patterns = [
@@ -1651,7 +1733,7 @@ function parseLmsLoadedModels(output) {
   }
   return models;
 }
-function pickPreferredLocalModel(models, preferred) {
+function pickPreferredLocalModel(models, preferred, preferHyMt = true) {
   const cleaned = models.map((m) => m.trim()).filter((m) => m && !LOCAL_EMBEDDING_PATTERN.test(m));
   if (cleaned.length === 0) return null;
   if (preferred?.trim()) {
@@ -1661,24 +1743,209 @@ function pickPreferredLocalModel(models, preferred) {
     const partial = cleaned.find((m) => m.toLowerCase().includes(needle));
     if (partial) return partial;
   }
-  const hyModel = cleaned.find((m) => isHyMtModel(m));
-  if (hyModel) return hyModel;
+  if (preferHyMt) {
+    const hyModel = cleaned.find((m) => isHyMtModel(m));
+    if (hyModel) return hyModel;
+  }
+  const mtModel = cleaned.find((m) => isSpecializedMtModel(m));
+  if (mtModel) return mtModel;
   return cleaned[0] ?? null;
 }
-async function probeEndpointModels(baseUrl, fetchImpl, timeoutMs = 2500) {
+function extractModelIdsFromPayload(payload) {
+  if (!payload || typeof payload !== "object") return [];
+  const root = payload;
+  const list = Array.isArray(root.data) ? root.data : Array.isArray(root.models) ? root.models : null;
+  if (!list) return [];
+  const ids = [];
+  for (const entry of list) {
+    if (typeof entry === "string" && entry.trim()) {
+      ids.push(entry.trim());
+      continue;
+    }
+    if (!entry || typeof entry !== "object") continue;
+    const item = entry;
+    const id = typeof item.id === "string" && item.id.trim() || typeof item.model === "string" && item.model.trim() || typeof item.name === "string" && item.name.trim() || "";
+    if (id) ids.push(id);
+  }
+  return ids;
+}
+async function probeEndpointModels(baseUrl, fetchImpl, timeoutMs = 1500) {
+  const normalized = baseUrl.replace(/\/+$/, "");
   try {
-    const response = await fetchImpl(`${baseUrl.replace(/\/+$/, "")}/models`, {
+    const response = await fetchImpl(`${normalized}/models`, {
       method: "GET",
       headers: { Accept: "application/json" },
       signal: AbortSignal.timeout(timeoutMs)
     });
-    if (!response.ok) return null;
-    const payload = await response.json();
-    if (!Array.isArray(payload?.data)) return null;
-    return payload.data.map((entry) => typeof entry?.id === "string" ? entry.id.trim() : "").filter(Boolean);
+    if (response.ok) {
+      const payload = await response.json();
+      const ids = extractModelIdsFromPayload(payload);
+      if (ids.length > 0) return ids;
+      if (payload && typeof payload === "object" && ("data" in payload || "models" in payload)) {
+        return ids;
+      }
+    }
   } catch {
-    return null;
   }
+  const rootUrl = normalized.replace(/\/v1$/i, "");
+  if (rootUrl !== normalized) {
+    try {
+      const propsResp = await fetchImpl(`${rootUrl}/props`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      if (propsResp.ok) {
+        const props = await propsResp.json();
+        const raw = typeof props.model_alias === "string" && props.model_alias.trim() || typeof props.default_generation_settings?.model === "string" && props.default_generation_settings.model.trim() || typeof props.model_path === "string" && props.model_path.trim() || "";
+        if (raw) return [raw];
+      }
+    } catch {
+    }
+  }
+  return null;
+}
+function normalizeOllamaBaseUrl(ollamaHost) {
+  const raw = ollamaHost?.trim();
+  if (!raw) return "http://127.0.0.1:11434/v1";
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+  const cleaned = withScheme.replace(/\/+$/, "").replace(/0\.0\.0\.0/, "127.0.0.1");
+  return cleaned.endsWith("/v1") ? cleaned : `${cleaned}/v1`;
+}
+async function discoverRunningLocalServers(options = {}) {
+  const env = options.env ?? process.env;
+  const fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
+  const timeoutMs = options.timeoutMs ?? 800;
+  const targets = [];
+  const seen = /* @__PURE__ */ new Set();
+  const addTarget = (kernel, kernelLabel, baseUrl) => {
+    const normalized = baseUrl.replace(/\/+$/, "");
+    if (seen.has(normalized)) return;
+    seen.add(normalized);
+    targets.push({ kernel, kernelLabel, baseUrl: normalized });
+  };
+  if (options.extraBaseUrl?.trim()) {
+    const k = options.onlyKernel ?? "llamacpp";
+    const spec = LOCAL_KERNEL_SPECS.find((s) => s.id === k);
+    addTarget(k, spec?.label ?? "\u672C\u5730\u63A8\u7406\u670D\u52A1", options.extraBaseUrl.trim());
+  }
+  if (!options.onlyKernel && env.FY_LOCAL_URL?.trim()) {
+    addTarget("llamacpp", "\u81EA\u5B9A\u4E49\u672C\u5730\u670D\u52A1", env.FY_LOCAL_URL.trim());
+  }
+  for (const spec of LOCAL_KERNEL_SPECS) {
+    if (options.onlyKernel && spec.id !== options.onlyKernel) continue;
+    if (spec.id === "ollama") {
+      addTarget("ollama", spec.label, normalizeOllamaBaseUrl(env.OLLAMA_HOST));
+    }
+    for (const port of spec.defaultPorts) {
+      addTarget(spec.id, spec.label, `http://127.0.0.1:${port}/v1`);
+    }
+  }
+  const probed = await Promise.all(
+    targets.map(async (target) => {
+      const models = await probeEndpointModels(target.baseUrl, fetchImpl, timeoutMs);
+      if (!models) return null;
+      return {
+        kernel: target.kernel,
+        kernelLabel: target.kernelLabel,
+        baseUrl: target.baseUrl,
+        models
+      };
+    })
+  );
+  return probed.filter((item) => item !== null);
+}
+async function findFreePort(preferredPort = 8080) {
+  const tryPort = (port) => new Promise((resolve2) => {
+    const server = net.createServer();
+    server.unref();
+    server.once("error", () => resolve2(null));
+    server.listen(port, "127.0.0.1", () => {
+      const addr = server.address();
+      const actual = typeof addr === "object" && addr ? addr.port : port;
+      server.close(() => resolve2(actual));
+    });
+  });
+  const preferred = await tryPort(preferredPort);
+  if (preferred) return preferred;
+  const random = await tryPort(0);
+  if (!random) throw new FyError("network", "\u65E0\u6CD5\u4E3A\u672C\u5730 llama-server \u5206\u914D\u7A7A\u95F2\u7AEF\u53E3");
+  return random;
+}
+function defaultSpawnLlamaServer(options) {
+  const child = spawn2(
+    options.binary,
+    [
+      "-m",
+      options.ggufPath,
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(options.port),
+      "-ngl",
+      options.gpuLayers,
+      "-c",
+      String(options.ctxSize)
+    ],
+    { windowsHide: true, stdio: "ignore" }
+  );
+  return {
+    pid: child.pid,
+    kill: () => {
+      try {
+        child.kill();
+      } catch {
+      }
+    }
+  };
+}
+async function launchManagedLlamaServer(options) {
+  const fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
+  const spawnServer = options.spawnServer ?? defaultSpawnLlamaServer;
+  const port = await findFreePort(options.preferredPort ?? 8080);
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+  const healthUrl = `http://127.0.0.1:${port}/health`;
+  const modelDisplay = path4.basename(options.ggufPath);
+  if (!options.silent) {
+    dim(options.io, `\u6B63\u5728\u901A\u8FC7 llama.cpp\uFF08llama-server\uFF09\u52A0\u8F7D ${modelDisplay}\uFF08\u7AEF\u53E3 ${port}\uFF09\u2026`);
+  }
+  const proc = spawnServer({
+    binary: options.binary,
+    ggufPath: options.ggufPath,
+    port,
+    ctxSize: options.ctxSize ?? 8192,
+    gpuLayers: options.gpuLayers ?? "auto"
+  });
+  const cleanup = async () => {
+    proc.kill();
+  };
+  const deadline = Date.now() + (options.startupTimeoutMs ?? 45e3);
+  const pollMs = options.pollIntervalMs ?? 300;
+  let lastStatus = 0;
+  while (Date.now() < deadline) {
+    try {
+      const health = await fetchImpl(healthUrl, { method: "GET", signal: AbortSignal.timeout(1500) });
+      lastStatus = health.status;
+      if (health.ok) {
+        const models = await probeEndpointModels(baseUrl, fetchImpl, 2e3) ?? [modelDisplay];
+        const modelId = pickPreferredLocalModel(models, modelDisplay) ?? modelDisplay;
+        if (!options.silent) {
+          success(options.io, `llama.cpp \u672C\u5730\u670D\u52A1\u5DF2\u5C31\u7EEA\uFF1A${modelId}\uFF08${baseUrl}\uFF09`);
+        }
+        return { baseUrl, modelId, cleanup };
+      }
+    } catch {
+    }
+    await new Promise((resolve2) => setTimeout(resolve2, pollMs));
+  }
+  await cleanup();
+  throw new FyError(
+    "timeout",
+    `llama-server \u542F\u52A8\u6216\u52A0\u8F7D\u6A21\u578B\u8D85\u65F6\uFF08${modelDisplay}${lastStatus ? ` \xB7 HTTP ${lastStatus}` : ""}\uFF09`,
+    {
+      hint: "\u8BF7\u786E\u8BA4 GGUF \u6587\u4EF6\u5B8C\u6574\u4E14\u663E\u5B58/\u5185\u5B58\u5145\u8DB3\uFF0C\u6216\u624B\u52A8\u8FD0\u884C llama-server \u540E\u518D\u901A\u8FC7 --provider llamacpp \u8FDE\u63A5\u3002"
+    }
+  );
 }
 async function ensureLmStudioBridge(options) {
   const fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
@@ -1688,11 +1955,13 @@ async function ensureLmStudioBridge(options) {
   let autoStarted = false;
   let autoLoaded = false;
   if (options.explicitBaseUrl) {
-    const models = await probeEndpointModels(activeBaseUrl, fetchImpl);
+    const models = await probeEndpointModels(activeBaseUrl, fetchImpl, 2500);
     if (models) {
       return {
         baseUrl: activeBaseUrl,
         modelId: pickPreferredLocalModel(models, options.preferredModel),
+        kernel: "lmstudio",
+        kernelLabel: "LM Studio",
         autoStarted: false,
         autoLoaded: false
       };
@@ -1745,6 +2014,8 @@ ${lsRes.stderr}`) : [];
       return {
         baseUrl: activeBaseUrl,
         modelId: resolvedModel,
+        kernel: "lmstudio",
+        kernelLabel: "LM Studio",
         autoStarted,
         autoLoaded
       };
@@ -1752,18 +2023,239 @@ ${lsRes.stderr}`) : [];
   }
   const fallbackUrls = options.explicitBaseUrl ? [activeBaseUrl] : [.../* @__PURE__ */ new Set([activeBaseUrl, "http://127.0.0.1:1234/v1", "http://127.0.0.1:1235/v1"])];
   for (const candidateUrl of fallbackUrls) {
-    const models = await probeEndpointModels(candidateUrl, fetchImpl);
+    const models = await probeEndpointModels(candidateUrl, fetchImpl, 2e3);
     if (models) {
       return {
         baseUrl: candidateUrl,
         modelId: pickPreferredLocalModel(models, options.preferredModel),
+        kernel: "lmstudio",
+        kernelLabel: "LM Studio",
         autoStarted,
         autoLoaded
       };
     }
   }
   throw new FyError("network", `\u65E0\u6CD5\u8FDE\u63A5\u672C\u5730 LM Studio \u670D\u52A1\uFF08${activeBaseUrl}\uFF09`, {
-    hint: lmsBin ? "\u8BF7\u786E\u8BA4 LM Studio \u672C\u5730\u6A21\u578B\u5DF2\u4E0B\u8F7D\u5E76\u5C1D\u8BD5\u624B\u52A8\u6267\u884C lms server start \u4E0E lms load hy-mt3-1.8b\u3002" : "\u8BF7\u5148\u5B89\u88C5\u5E76\u542F\u52A8 LM Studio Local Server\uFF08\u9ED8\u8BA4\u7AEF\u53E3 1234/1235\uFF09\uFF0C\u6216\u901A\u8FC7 --base-url \u6307\u5B9A\u672C\u5730\u63A8\u7406\u670D\u52A1\u5730\u5740\u3002"
+    hint: lmsBin ? "\u8BF7\u786E\u8BA4 LM Studio \u672C\u5730\u6A21\u578B\u5DF2\u4E0B\u8F7D\u5E76\u5C1D\u8BD5\u624B\u52A8\u6267\u884C lms server start \u4E0E lms load hy-mt3-1.8b\u3002" : "\u8BF7\u5148\u5B89\u88C5\u5E76\u542F\u52A8 LM Studio Local Server\uFF08\u9ED8\u8BA4\u7AEF\u53E3 1234/1235\uFF09\uFF0C\u6216\u6539\u7528 --provider llamacpp / --provider ollama / --base-url\u3002"
+  });
+}
+async function ensureLocalBridge(options) {
+  const env = options.env ?? process.env;
+  const fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
+  const silent = options.silent ?? false;
+  const ggufPath = options.ggufPath?.trim() || env.FY_GGUF_PATH?.trim() || null;
+  const findLlama = options.findLlamaServer ?? (() => findLlamaServerExecutable(env));
+  const findLms = options.findLms ?? (() => findLmsExecutable(env));
+  const findOllama = options.findOllama ?? (() => findOllamaExecutable(env));
+  const discoverGguf = options.discoverGguf ?? (() => discoverLocalGgufFiles(env));
+  if (ggufPath) {
+    if (!existsSync(ggufPath) && !options.spawnLlamaServer) {
+      throw new FyError("config", `\u627E\u4E0D\u5230 GGUF \u6A21\u578B\u6587\u4EF6\uFF1A${ggufPath}`, {
+        hint: "\u8BF7\u786E\u8BA4 --gguf \u6216 FY_GGUF_PATH \u6307\u5411\u5B58\u5728\u7684 .gguf \u6587\u4EF6\u3002"
+      });
+    }
+    const llamaBin2 = findLlama();
+    if (!llamaBin2) {
+      throw new FyError("config", "\u672A\u627E\u5230 llama-server \u53EF\u6267\u884C\u6587\u4EF6\uFF0C\u65E0\u6CD5\u76F4\u63A5\u6258\u7BA1 GGUF \u6A21\u578B", {
+        hint: "\u8BF7\u5B89\u88C5 llama.cpp \u5E76\u5C06 llama-server \u52A0\u5165 PATH\uFF0C\u6216\u901A\u8FC7 FY_LLAMA_SERVER \u6307\u5B9A\u8DEF\u5F84\uFF1B\u4E5F\u53EF\u6539\u7528 LM Studio / Ollama \u52A0\u8F7D\u8BE5 GGUF\u3002"
+      });
+    }
+    const preferredPort = Number(env.FY_LOCAL_PORT ?? 8080) || 8080;
+    const managed = await launchManagedLlamaServer({
+      io: options.io,
+      ggufPath,
+      binary: llamaBin2,
+      preferredPort,
+      silent,
+      fetchImpl,
+      spawnServer: options.spawnLlamaServer
+    });
+    return {
+      baseUrl: managed.baseUrl,
+      modelId: managed.modelId,
+      kernel: "llamacpp",
+      kernelLabel: "llama.cpp",
+      autoStarted: true,
+      autoLoaded: true,
+      cleanup: managed.cleanup
+    };
+  }
+  if (options.kernel === "lmstudio") {
+    return await ensureLmStudioBridge({
+      io: options.io,
+      baseUrl: options.baseUrl,
+      explicitBaseUrl: options.explicitBaseUrl,
+      preferredModel: options.preferredModel,
+      silent,
+      env,
+      fetchImpl,
+      findLms,
+      runLms: options.runLms
+    });
+  }
+  if (options.kernel === "ollama") {
+    const ollamaUrl = options.explicitBaseUrl ? options.baseUrl : normalizeOllamaBaseUrl(env.OLLAMA_HOST);
+    const models = await probeEndpointModels(ollamaUrl, fetchImpl, 2e3);
+    if (models) {
+      return {
+        baseUrl: ollamaUrl,
+        modelId: pickPreferredLocalModel(models, options.preferredModel, options.preferHyMt ?? true),
+        kernel: "ollama",
+        kernelLabel: "Ollama",
+        autoStarted: false,
+        autoLoaded: false
+      };
+    }
+    const ollamaBin = findOllama();
+    throw new FyError("network", `\u65E0\u6CD5\u8FDE\u63A5\u672C\u5730 Ollama \u670D\u52A1\uFF08${ollamaUrl}\uFF09`, {
+      hint: ollamaBin ? "\u8BF7\u5148\u542F\u52A8 Ollama\uFF08\u8FD0\u884C ollama serve \u6216\u6253\u5F00 Ollama \u5BA2\u6237\u7AEF\uFF09\uFF0C\u5E76\u786E\u4FDD\u5DF2\u62C9\u53D6\u5BF9\u8BDD\u6A21\u578B\uFF08\u5982 ollama pull qwen2.5\uFF09\u3002" : "\u8BF7\u5148\u5B89\u88C5\u5E76\u542F\u52A8 Ollama\uFF08https://ollama.com\uFF09\uFF0C\u6216\u4F7F\u7528 --provider local \u81EA\u52A8\u53D1\u73B0\u5176\u4ED6\u5DF2\u8FD0\u884C\u7684\u672C\u5730\u63A8\u7406\u5185\u6838\u3002"
+    });
+  }
+  if (options.kernel === "llamacpp") {
+    const running = await discoverRunningLocalServers({
+      env,
+      fetchImpl,
+      onlyKernel: "llamacpp",
+      extraBaseUrl: options.explicitBaseUrl ? options.baseUrl : void 0
+    });
+    const first = running[0];
+    if (first) {
+      const modelId = pickPreferredLocalModel(first.models, options.preferredModel, options.preferHyMt ?? true);
+      if (!silent) success(options.io, `\u5DF2\u8FDE\u63A5\u672C\u5730 llama.cpp \u670D\u52A1\uFF08${first.baseUrl}\uFF09`);
+      return {
+        baseUrl: first.baseUrl,
+        modelId,
+        kernel: "llamacpp",
+        kernelLabel: "llama.cpp",
+        autoStarted: false,
+        autoLoaded: false
+      };
+    }
+    const llamaBin2 = findLlama();
+    if (llamaBin2) {
+      const ggufs = discoverGguf();
+      const targetGguf = options.preferredModel ? ggufs.find((file) => file.toLowerCase().includes(options.preferredModel.toLowerCase())) ?? ggufs[0] : ggufs[0];
+      if (targetGguf) {
+        const managed = await launchManagedLlamaServer({
+          io: options.io,
+          ggufPath: targetGguf,
+          binary: llamaBin2,
+          preferredPort: Number(env.FY_LOCAL_PORT ?? 8080) || 8080,
+          silent,
+          fetchImpl,
+          spawnServer: options.spawnLlamaServer
+        });
+        return {
+          baseUrl: managed.baseUrl,
+          modelId: managed.modelId,
+          kernel: "llamacpp",
+          kernelLabel: "llama.cpp",
+          autoStarted: true,
+          autoLoaded: true,
+          cleanup: managed.cleanup
+        };
+      }
+    }
+    throw new FyError("network", `\u672A\u68C0\u6D4B\u5230\u8FD0\u884C\u4E2D\u7684 llama.cpp \u670D\u52A1\uFF08${options.baseUrl}\uFF09`, {
+      hint: "\u8BF7\u5148\u542F\u52A8 llama-server -m <\u6A21\u578B.gguf> --port 8080\uFF0C\u6216\u76F4\u63A5\u8FD0\u884C fy --gguf <\u6A21\u578B.gguf> \u7531 fy \u81EA\u52A8\u6258\u7BA1\u542F\u52A8\u3002"
+    });
+  }
+  if (options.kernel !== "local") {
+    const running = await discoverRunningLocalServers({
+      env,
+      fetchImpl,
+      onlyKernel: options.kernel,
+      extraBaseUrl: options.explicitBaseUrl ? options.baseUrl : void 0
+    });
+    const matched = running[0];
+    if (matched) {
+      const modelId = pickPreferredLocalModel(matched.models, options.preferredModel, options.preferHyMt ?? true);
+      if (!silent) success(options.io, `\u5DF2\u8FDE\u63A5\u672C\u5730 ${matched.kernelLabel} \u670D\u52A1\uFF08${matched.baseUrl}\uFF09`);
+      return {
+        baseUrl: matched.baseUrl,
+        modelId,
+        kernel: matched.kernel,
+        kernelLabel: matched.kernelLabel,
+        autoStarted: false,
+        autoLoaded: false
+      };
+    }
+    const spec = LOCAL_KERNEL_SPECS.find((s) => s.id === options.kernel);
+    throw new FyError("network", `\u65E0\u6CD5\u8FDE\u63A5\u672C\u5730 ${spec?.label ?? options.kernel} \u670D\u52A1\uFF08${options.baseUrl}\uFF09`, {
+      hint: `\u8BF7\u786E\u8BA4 ${spec?.label ?? options.kernel} \u5DF2\u542F\u52A8\u5E76\u76D1\u542C ${options.baseUrl}\uFF0C\u6216\u7528 --base-url \u6307\u5B9A\u5B9E\u9645\u7AEF\u53E3\u3002`
+    });
+  }
+  const runningServers = await discoverRunningLocalServers({
+    env,
+    fetchImpl,
+    extraBaseUrl: options.explicitBaseUrl ? options.baseUrl : void 0
+  });
+  if (runningServers.length > 0) {
+    const scored = runningServers.map((server) => {
+      const picked = pickPreferredLocalModel(server.models, options.preferredModel, options.preferHyMt ?? true);
+      let score = picked ? 10 : 0;
+      if (picked && options.preferredModel && picked.toLowerCase().includes(options.preferredModel.toLowerCase())) {
+        score += 100;
+      }
+      if (picked && isHyMtModel(picked)) score += 50;
+      else if (picked && isSpecializedMtModel(picked)) score += 30;
+      return { server, picked, score };
+    }).sort((a, b) => b.score - a.score);
+    const best = scored[0];
+    if (best && best.picked) {
+      if (!silent) {
+        success(options.io, `\u5DF2\u81EA\u52A8\u8FDE\u63A5\u672C\u5730 ${best.server.kernelLabel} \u670D\u52A1\uFF08${best.server.baseUrl} \xB7 ${best.picked}\uFF09`);
+      }
+      return {
+        baseUrl: best.server.baseUrl,
+        modelId: best.picked,
+        kernel: best.server.kernel,
+        kernelLabel: best.server.kernelLabel,
+        autoStarted: false,
+        autoLoaded: false
+      };
+    }
+  }
+  if (findLms()) {
+    return await ensureLmStudioBridge({
+      io: options.io,
+      baseUrl: options.baseUrl,
+      explicitBaseUrl: options.explicitBaseUrl,
+      preferredModel: options.preferredModel,
+      silent,
+      env,
+      fetchImpl,
+      findLms,
+      runLms: options.runLms
+    });
+  }
+  const llamaBin = findLlama();
+  if (llamaBin) {
+    const ggufs = discoverGguf();
+    const targetGguf = options.preferredModel ? ggufs.find((file) => file.toLowerCase().includes(options.preferredModel.toLowerCase())) ?? ggufs[0] : ggufs[0];
+    if (targetGguf) {
+      const managed = await launchManagedLlamaServer({
+        io: options.io,
+        ggufPath: targetGguf,
+        binary: llamaBin,
+        preferredPort: Number(env.FY_LOCAL_PORT ?? 8080) || 8080,
+        silent,
+        fetchImpl,
+        spawnServer: options.spawnLlamaServer
+      });
+      return {
+        baseUrl: managed.baseUrl,
+        modelId: managed.modelId,
+        kernel: "llamacpp",
+        kernelLabel: "llama.cpp",
+        autoStarted: true,
+        autoLoaded: true,
+        cleanup: managed.cleanup
+      };
+    }
+  }
+  throw new FyError("network", "\u672A\u68C0\u6D4B\u5230\u8FD0\u884C\u4E2D\u7684\u672C\u5730\u63A8\u7406\u5185\u6838\uFF08LM Studio / llama.cpp / Ollama / vLLM / SGLang \u7B49\uFF09", {
+    hint: "\u542F\u52A8\u4EFB\u4E00\u672C\u5730 OpenAI \u517C\u5BB9\u670D\u52A1\uFF08\u5982 llama-server --port 8080\u3001ollama serve\u3001vllm serve \u6216 LM Studio\uFF09\uFF0C\u6216\u7528 fy --gguf <\u6A21\u578B.gguf> / --base-url http://127.0.0.1:<\u7AEF\u53E3>/v1 \u76F4\u8FDE\u3002"
   });
 }
 
@@ -1990,6 +2482,7 @@ function maxTokensFor(sourceText) {
 }
 
 // src/translate.ts
+var THINK_BLOCK = /<(?:think|thought|reasoning)>[\s\S]*?<\/(?:think|thought|reasoning)>\s*/gi;
 var LABEL_PREFIX = /^(?:(?:以下|下面|这)?(?:是)?(?:[^：:\n]{0,12})?(?:译文|翻译结果|翻译|译|translation|translated(?:\s+text)?)\s*[:：])\s*/i;
 var COURTESY_PREFIX = /^(?:当然|好的|抱歉|对不起|sure|certainly|of course|here you go)[，,。.!！\s]+/i;
 var FENCE = /^```[^\n]*\n([\s\S]*?)\n?```$/;
@@ -2003,6 +2496,10 @@ var QUOTE_PAIRS = [
 function stripTranslationDecorations(raw) {
   const warnings = [];
   let text = raw.trim();
+  if (THINK_BLOCK.test(text)) {
+    THINK_BLOCK.lastIndex = 0;
+    text = text.replace(THINK_BLOCK, "").trim();
+  }
   const fenced = FENCE.exec(text);
   if (fenced && fenced[1] !== void 0) {
     text = fenced[1].trim();
@@ -2202,7 +2699,7 @@ var DEFAULT_PROBE_TIMEOUT_MS = 1e4;
 var DEFAULT_STARTUP_PROBE_LIMIT = 24;
 var NON_CHAT_MODEL_PATTERN = /(?:^|[/\-_.])(?:embed|embeddings?|rerank(?:er)?|bge|e5|nvclip|colbert|whisper|tts|stt|speech|transcribe|parakeet|riva|canary|fastpitch|hifigan|audio|dall-?e|stable-?diffusion|sdxl|flux|imagen|cosmos|edify|trellis|corrdiff|fourcastnet|alphafold|esmfold|diffdock|molmim|genmol|paligemma|grounding-?dino|kosmos|deplot|neva|ocr|paddleocr|nv-?ingest|moderation|guard|shield|reward|nemoguard|aegis|jailbreak|safety|topic-?control|parse)(?:$|[/\-_.0-9])/i;
 var PRIORITY_CHAT_PATTERNS = [
-  /hy-?mt|hunyuan-?mt/i,
+  /hy-?mt|hunyuan-?mt|translategemma|towerinstruct|alma-|aya-?expanse/i,
   /qwen/i,
   /deepseek/i,
   /gpt-?(?:4|5|o)/i,
@@ -2230,13 +2727,13 @@ function modelTranslationPriority(modelId) {
     }
   }
   if (/instruct|chat/i.test(modelId)) score += 10;
-  if (!isHyMtModel(modelId) && TINY_MODEL_PATTERN.test(modelId)) score -= 30;
+  if (!isSpecializedMtModel(modelId) && TINY_MODEL_PATTERN.test(modelId)) score -= 30;
   return score;
 }
 function effectiveModelRankLatency(modelId, latencyMs) {
   const base = latencyMs ?? Number.MAX_SAFE_INTEGER;
   if (base === Number.MAX_SAFE_INTEGER) return base;
-  return !isHyMtModel(modelId) && TINY_MODEL_PATTERN.test(modelId) ? base + TINY_MODEL_LATENCY_PENALTY_MS : base;
+  return !isSpecializedMtModel(modelId) && TINY_MODEL_PATTERN.test(modelId) ? base + TINY_MODEL_LATENCY_PENALTY_MS : base;
 }
 var STATUS_LABELS = {
   verified: "\u5DF2\u9A8C\u8BC1",
@@ -2779,15 +3276,21 @@ var OpenAICompatClient = class {
   }
   async listModels(signal) {
     const payload = await this.requestJson("GET", "/models", void 0, signal);
-    const data = payload.data;
-    if (!Array.isArray(data)) {
+    const root = payload;
+    const list = Array.isArray(root.data) ? root.data : Array.isArray(root.models) ? root.models : null;
+    if (!list) {
       throw new FyError("api", "\u6A21\u578B\u76EE\u5F55\u8FD4\u56DE\u683C\u5F0F\u5F02\u5E38\uFF08\u7F3A\u5C11 data \u6570\u7EC4\uFF09");
     }
     const models = [];
-    for (const entry of data) {
+    for (const entry of list) {
+      if (typeof entry === "string" && entry.trim()) {
+        models.push({ id: entry.trim(), ownedBy: null });
+        continue;
+      }
       const item = entry;
-      if (typeof item?.id === "string" && item.id.trim()) {
-        models.push({ id: item.id.trim(), ownedBy: typeof item.owned_by === "string" ? item.owned_by : null });
+      const id = typeof item?.id === "string" && item.id.trim() || typeof item?.model === "string" && item.model.trim() || typeof item?.name === "string" && item.name.trim() || "";
+      if (id) {
+        models.push({ id, ownedBy: typeof item?.owned_by === "string" ? item.owned_by : null });
       }
     }
     return models;
@@ -3012,6 +3515,20 @@ var OpenAICompatClient = class {
 
 // src/providers.ts
 import { input, password, select } from "@inquirer/prompts";
+var LOCAL_PROVIDER_IDS = /* @__PURE__ */ new Set([
+  "local",
+  "llamacpp",
+  "lmstudio",
+  "ollama",
+  "vllm",
+  "sglang",
+  "jan",
+  "tabby",
+  "xinference"
+]);
+function isLocalProviderId(id) {
+  return Boolean(id && LOCAL_PROVIDER_IDS.has(id.trim().toLowerCase()));
+}
 var PROVIDER_PRESETS = [
   {
     id: "nvidia",
@@ -3059,6 +3576,24 @@ var PROVIDER_PRESETS = [
     description: "\u805A\u5408\u5168\u7403\u4E3B\u6D41\u6A21\u578B\uFF0C\u7EDF\u4E00 OpenAI \u517C\u5BB9\u63A5\u53E3"
   },
   {
+    id: "local",
+    name: "\u672C\u5730\u63A8\u7406\uFF08\u81EA\u52A8\u9002\u914D LM Studio / llama.cpp / Ollama / vLLM \u7B49\uFF09",
+    baseUrl: "http://127.0.0.1:8080/v1",
+    envKey: "FY_LOCAL_API_KEY",
+    requiresKey: false,
+    docsUrl: "",
+    description: "\u81EA\u52A8\u53D1\u73B0\u672C\u673A\u5DF2\u8FD0\u884C\u7684 OpenAI \u517C\u5BB9\u63A8\u7406\u5185\u6838\uFF0C\u6216\u62C9\u8D77 LM Studio / llama-server\uFF0C\u514D Key \u79BB\u7EBF\u53EF\u7528"
+  },
+  {
+    id: "llamacpp",
+    name: "llama.cpp / llama-server\uFF08\u672C\u5730 GGUF\uFF09",
+    baseUrl: "http://127.0.0.1:8080/v1",
+    envKey: "LLAMACPP_API_KEY",
+    requiresKey: false,
+    docsUrl: "https://github.com/ggml-org/llama.cpp",
+    description: "\u8FDE\u63A5\u672C\u5730 llama-server\uFF08\u9ED8\u8BA4 8080/8081\uFF09\uFF0C\u6216\u914D\u5408 --gguf \u81EA\u52A8\u6258\u7BA1\u542F\u52A8\u672C\u5730 GGUF"
+  },
+  {
     id: "lmstudio",
     name: "LM Studio\uFF08\u672C\u5730 HY-MT / GGUF \u6A21\u578B\uFF09",
     baseUrl: "http://127.0.0.1:1234/v1",
@@ -3074,7 +3609,16 @@ var PROVIDER_PRESETS = [
     envKey: "OLLAMA_API_KEY",
     requiresKey: false,
     docsUrl: "https://ollama.com",
-    description: "\u672C\u5730\u8FD0\u884C\uFF0C\u65E0\u9700 API Key\uFF0C\u79BB\u7EBF\u53EF\u7528"
+    description: "\u8FDE\u63A5\u672C\u5730 Ollama\uFF08\u9ED8\u8BA4 11434 / OLLAMA_HOST\uFF09\uFF0C\u65E0\u9700 API Key\uFF0C\u79BB\u7EBF\u53EF\u7528"
+  },
+  {
+    id: "vllm",
+    name: "vLLM / LocalAI\uFF08\u672C\u5730\u670D\u52A1\uFF09",
+    baseUrl: "http://127.0.0.1:8000/v1",
+    envKey: "VLLM_API_KEY",
+    requiresKey: false,
+    docsUrl: "https://docs.vllm.ai",
+    description: "\u8FDE\u63A5\u672C\u5730 vLLM / LocalAI\uFF08\u9ED8\u8BA4 8000\uFF09\uFF1B\u4E5F\u652F\u6301 --provider sglang / jan / tabby / xinference"
   },
   {
     id: "custom",
@@ -3086,21 +3630,72 @@ var PROVIDER_PRESETS = [
     description: "\u586B\u5199\u4EFB\u610F OpenAI \u517C\u5BB9 API \u57FA\u5730\u5740\uFF08Base URL\uFF09\u4E0E\u5BC6\u94A5"
   }
 ];
+var EXTRA_LOCAL_PRESETS = [
+  {
+    id: "sglang",
+    name: "SGLang\uFF08\u672C\u5730\u63A8\u7406\u670D\u52A1\uFF09",
+    baseUrl: "http://127.0.0.1:30000/v1",
+    envKey: "SGLANG_API_KEY",
+    requiresKey: false,
+    docsUrl: "https://docs.sglang.ai",
+    description: "\u8FDE\u63A5\u672C\u5730 SGLang \u63A8\u7406\u670D\u52A1\uFF08\u9ED8\u8BA4\u7AEF\u53E3 30000\uFF09"
+  },
+  {
+    id: "jan",
+    name: "Jan\uFF08\u672C\u5730\u63A8\u7406\u670D\u52A1\uFF09",
+    baseUrl: "http://127.0.0.1:1337/v1",
+    envKey: "JAN_API_KEY",
+    requiresKey: false,
+    docsUrl: "https://jan.ai",
+    description: "\u8FDE\u63A5\u672C\u5730 Jan OpenAI \u517C\u5BB9\u670D\u52A1\uFF08\u9ED8\u8BA4\u7AEF\u53E3 1337\uFF09"
+  },
+  {
+    id: "tabby",
+    name: "TabbyAPI\uFF08\u672C\u5730\u63A8\u7406\u670D\u52A1\uFF09",
+    baseUrl: "http://127.0.0.1:5000/v1",
+    envKey: "TABBY_API_KEY",
+    requiresKey: false,
+    docsUrl: "https://github.com/theroyallab/tabbyAPI",
+    description: "\u8FDE\u63A5\u672C\u5730 TabbyAPI / ExLlamaV2 \u670D\u52A1\uFF08\u9ED8\u8BA4\u7AEF\u53E3 5000\uFF09"
+  },
+  {
+    id: "xinference",
+    name: "Xinference\uFF08\u672C\u5730\u63A8\u7406\u670D\u52A1\uFF09",
+    baseUrl: "http://127.0.0.1:9997/v1",
+    envKey: "XINFERENCE_API_KEY",
+    requiresKey: false,
+    docsUrl: "https://inference.readthedocs.io",
+    description: "\u8FDE\u63A5\u672C\u5730 Xinference \u670D\u52A1\uFF08\u9ED8\u8BA4\u7AEF\u53E3 9997\uFF09"
+  }
+];
+var ALL_PROVIDER_PRESETS = [...PROVIDER_PRESETS, ...EXTRA_LOCAL_PRESETS];
 var PROVIDER_ALIASES = {
   lms: "lmstudio",
   "lm-studio": "lmstudio",
-  hy: "lmstudio",
-  hymt: "lmstudio",
-  "hy-mt": "lmstudio",
-  hunyuan: "lmstudio",
-  local: "lmstudio"
+  hy: "local",
+  hymt: "local",
+  "hy-mt": "local",
+  hunyuan: "local",
+  "llama.cpp": "llamacpp",
+  llama: "llamacpp",
+  "llama-server": "llamacpp",
+  gguf: "llamacpp",
+  localai: "vllm",
+  tabbyapi: "tabby"
 };
 function findProviderPreset(id) {
   if (!id) return null;
   const normalized = id.trim().toLowerCase();
   if (!normalized) return null;
   const resolvedId = PROVIDER_ALIASES[normalized] ?? normalized;
-  return PROVIDER_PRESETS.find((preset) => preset.id === resolvedId) ?? null;
+  return ALL_PROVIDER_PRESETS.find((preset) => preset.id === resolvedId) ?? null;
+}
+function normalizeOllamaEnvBaseUrl(ollamaHost) {
+  const raw = ollamaHost?.trim();
+  if (!raw) return "";
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+  const cleaned = withScheme.replace(/\/+$/, "").replace(/0\.0\.0\.0/, "127.0.0.1");
+  return cleaned.endsWith("/v1") ? cleaned : `${cleaned}/v1`;
 }
 function normalizeBaseUrl(raw) {
   const trimmed = raw.trim().replace(/\/+$/, "");
@@ -3140,10 +3735,11 @@ function resolveProviderConfig(options, env) {
     if (!preset) {
       const validIds = PROVIDER_PRESETS.map((p) => p.id).join(" / ");
       throw new FyError("usage", `\u672A\u77E5\u6A21\u578B\u4F9B\u5E94\u5546\uFF1A${rawProvider}`, {
-        hint: `\u53EF\u9009\u4F9B\u5E94\u5546\uFF1A${validIds}\uFF1B\u5982\u9700\u63A5\u5165\u5176\u4ED6 OpenAI \u517C\u5BB9\u670D\u52A1\u8BF7\u7528 --provider custom --base-url <URL>\u3002`
+        hint: `\u53EF\u9009\u4F9B\u5E94\u5546\uFF1A${validIds}\uFF08\u53E6\u652F\u6301 sglang / jan / tabby / xinference / hy\uFF09\uFF1B\u5982\u9700\u63A5\u5165\u5176\u4ED6 OpenAI \u517C\u5BB9\u670D\u52A1\u8BF7\u7528 --provider custom --base-url <URL>\u3002`
       });
     }
-    const baseUrlRaw = rawBaseUrl || preset.baseUrl;
+    const envLocalUrl = preset.id === "ollama" ? normalizeOllamaEnvBaseUrl(env.OLLAMA_HOST) : preset.id === "local" ? firstNonEmpty(env.FY_LOCAL_URL) : "";
+    const baseUrlRaw = rawBaseUrl || envLocalUrl || preset.baseUrl;
     if (!baseUrlRaw) {
       return null;
     }
@@ -3163,7 +3759,7 @@ function resolveProviderConfig(options, env) {
   }
   if (rawBaseUrl) {
     const baseUrl = normalizeBaseUrl(rawBaseUrl);
-    const matchedPreset = PROVIDER_PRESETS.find((p) => p.baseUrl && p.baseUrl === baseUrl);
+    const matchedPreset = ALL_PROVIDER_PRESETS.find((p) => p.id !== "local" && p.baseUrl && p.baseUrl === baseUrl);
     const apiKey = firstNonEmpty(
       explicitKey,
       matchedPreset ? env[matchedPreset.envKey] : void 0,
@@ -3225,12 +3821,15 @@ function formatEnvSetupHints(provider) {
   if (provider.id === "custom") {
     lines.push(`PowerShell\uFF08\u6C38\u4E45\u751F\u6548\uFF09\uFF1Asetx FY_PROVIDER "custom"; setx FY_BASE_URL "${provider.baseUrl}"; setx FY_API_KEY "<\u4F60\u7684\u5BC6\u94A5>"`);
     lines.push(`macOS / Linux\uFF08\u5199\u5165 ~/.zshrc\uFF09\uFF1Aexport FY_PROVIDER="custom" FY_BASE_URL="${provider.baseUrl}" FY_API_KEY="<\u4F60\u7684\u5BC6\u94A5>"`);
+  } else if (provider.id === "local") {
+    lines.push(`PowerShell\uFF08\u6C38\u4E45\u751F\u6548\uFF09\uFF1Asetx FY_PROVIDER "local"\uFF08\u6216\u968F\u65F6\u76F4\u63A5\u8FD0\u884C fy --local / fy --hy / fy --gguf <\u6A21\u578B.gguf>\uFF09`);
+    lines.push(`macOS / Linux\uFF08\u5199\u5165 ~/.zshrc\uFF09\uFF1Aexport FY_PROVIDER="local"`);
   } else if (provider.id === "lmstudio") {
     lines.push(`PowerShell\uFF08\u6C38\u4E45\u751F\u6548\uFF09\uFF1Asetx FY_PROVIDER "lmstudio"\uFF08\u6216\u968F\u65F6\u76F4\u63A5\u8FD0\u884C fy --hy\uFF09`);
     lines.push(`macOS / Linux\uFF08\u5199\u5165 ~/.zshrc\uFF09\uFF1Aexport FY_PROVIDER="lmstudio"`);
-  } else if (provider.id === "ollama") {
-    lines.push(`PowerShell\uFF08\u6C38\u4E45\u751F\u6548\uFF09\uFF1Asetx FY_PROVIDER "ollama"; setx FY_BASE_URL "${provider.baseUrl}"`);
-    lines.push(`macOS / Linux\uFF08\u5199\u5165 ~/.zshrc\uFF09\uFF1Aexport FY_PROVIDER="ollama" FY_BASE_URL="${provider.baseUrl}"`);
+  } else if (isLocalProviderId(provider.id)) {
+    lines.push(`PowerShell\uFF08\u6C38\u4E45\u751F\u6548\uFF09\uFF1Asetx FY_PROVIDER "${provider.id}"; setx FY_BASE_URL "${provider.baseUrl}"`);
+    lines.push(`macOS / Linux\uFF08\u5199\u5165 ~/.zshrc\uFF09\uFF1Aexport FY_PROVIDER="${provider.id}" FY_BASE_URL="${provider.baseUrl}"`);
   } else {
     lines.push(`PowerShell\uFF08\u6C38\u4E45\u751F\u6548\uFF09\uFF1Asetx ${provider.envKey} "<\u4F60\u7684\u5BC6\u94A5>"`);
     lines.push(`macOS / Linux\uFF08\u5199\u5165 ~/.zshrc\uFF09\uFF1Aexport ${provider.envKey}="<\u4F60\u7684\u5BC6\u94A5>"`);
@@ -3239,21 +3838,48 @@ function formatEnvSetupHints(provider) {
 }
 function discoverReadyProviders(env, options = {}) {
   const ready = [];
-  if (options.hasLocalLmStudio) {
-    const lmsPreset = findProviderPreset("lmstudio");
-    const modelLabel = options.localModelHint?.trim() || "HY-MT / \u672C\u5730 GGUF";
-    ready.push({
-      provider: {
-        id: lmsPreset.id,
-        name: lmsPreset.name,
-        baseUrl: lmsPreset.baseUrl,
-        apiKey: "",
-        requiresKey: false,
-        envKey: lmsPreset.envKey
-      },
-      badge: `\u26A1 \u672C\u5730\u79BB\u7EBF \xB7 ${modelLabel}`,
-      summary: "LM Studio \u81EA\u52A8\u6865\u63A5\uFF0C\u514D Key \u79BB\u7EBF\u6BEB\u79D2\u7EA7\u54CD\u5E94"
-    });
+  const addedLocalIds = /* @__PURE__ */ new Set();
+  if (options.runningLocalServers && options.runningLocalServers.length > 0) {
+    for (const server of options.runningLocalServers) {
+      if (addedLocalIds.has(server.kernel)) continue;
+      const preset = findProviderPreset(server.kernel);
+      if (!preset) continue;
+      addedLocalIds.add(server.kernel);
+      const modelHint = pickPreferredLocalModel(server.models) ?? options.localModelHint?.trim() ?? null;
+      ready.push({
+        provider: {
+          id: preset.id,
+          name: `${server.kernelLabel}\uFF08\u672C\u5730\u8FD0\u884C\u4E2D\uFF09`,
+          baseUrl: server.baseUrl,
+          apiKey: firstNonEmpty(options.sessionKeys?.[preset.id], env[preset.envKey]),
+          requiresKey: false,
+          envKey: preset.envKey
+        },
+        badge: `\u26A1 \u672C\u5730\u8FD0\u884C\u4E2D \xB7 ${server.kernelLabel}${modelHint ? ` \xB7 ${modelHint}` : ""}`,
+        summary: `${server.baseUrl}\uFF0C\u514D Key \u79BB\u7EBF\u76F4\u8FDE`
+      });
+    }
+  } else {
+    const installedLabels = options.installedLocalLabels?.filter(Boolean) ?? [];
+    const hasLocal = Boolean(options.hasLocalRuntime || options.hasLocalLmStudio || installedLabels.length > 0);
+    if (hasLocal) {
+      const localPreset = findProviderPreset("local");
+      const runtimeLabel = installedLabels.length > 0 ? installedLabels.join(" / ") : options.hasLocalLmStudio ? "LM Studio" : "\u81EA\u52A8\u9002\u914D";
+      const modelLabel = options.localModelHint?.trim() || runtimeLabel;
+      const customLocalUrl = env.FY_LOCAL_URL?.trim();
+      ready.push({
+        provider: {
+          id: localPreset.id,
+          name: localPreset.name,
+          baseUrl: customLocalUrl ? normalizeBaseUrl(customLocalUrl) : localPreset.baseUrl,
+          apiKey: "",
+          requiresKey: false,
+          envKey: localPreset.envKey
+        },
+        badge: `\u26A1 \u672C\u5730\u79BB\u7EBF \xB7 ${modelLabel}`,
+        summary: `${runtimeLabel} \u81EA\u52A8\u6865\u63A5\uFF0C\u514D Key \u79BB\u7EBF\u54CD\u5E94`
+      });
+    }
   }
   for (const preset of PROVIDER_PRESETS) {
     if (!preset.baseUrl || !preset.requiresKey) continue;
@@ -3279,7 +3905,7 @@ function resolveQuickProvider(name, env, sessionKeys = {}) {
   if (!preset) {
     const validIds = PROVIDER_PRESETS.map((p) => p.id).join(" / ");
     throw new FyError("usage", `\u672A\u77E5\u6A21\u578B\u4F9B\u5E94\u5546\uFF1A${name}`, {
-      hint: `\u53EF\u9009\u4F9B\u5E94\u5546\uFF1A${validIds}\uFF08\u672C\u5730 HY-MT \u53EF\u7528 hy / lmstudio\uFF09\u3002`
+      hint: `\u53EF\u9009\u4F9B\u5E94\u5546\uFF1A${validIds}\uFF08\u672C\u5730\u5185\u6838\u53E6\u652F\u6301 hy / llamacpp / sglang / jan / tabby / xinference\uFF09\u3002`
     });
   }
   if (!preset.baseUrl) return { preset, resolved: null };
@@ -3287,12 +3913,14 @@ function resolveQuickProvider(name, env, sessionKeys = {}) {
   if (preset.requiresKey && !apiKey) {
     return { preset, resolved: null };
   }
+  const envLocalUrl = preset.id === "ollama" ? normalizeOllamaEnvBaseUrl(env.OLLAMA_HOST) : preset.id === "local" ? firstNonEmpty(env.FY_LOCAL_URL) : "";
+  const baseUrl = envLocalUrl ? normalizeBaseUrl(envLocalUrl) : preset.baseUrl;
   return {
     preset,
     resolved: {
       id: preset.id,
       name: preset.name,
-      baseUrl: preset.baseUrl,
+      baseUrl,
       apiKey: preset.requiresKey ? apiKey : "",
       requiresKey: preset.requiresKey,
       envKey: preset.envKey
@@ -3301,7 +3929,7 @@ function resolveQuickProvider(name, env, sessionKeys = {}) {
 }
 async function promptQuickLaunch(io, candidates, options = {}) {
   heading(io, "fy \xB7 \u9009\u62E9\u7FFB\u8BD1\u5F15\u64CE");
-  dim(io, "\u76F4\u63A5\u56DE\u8F66\u9ED8\u8BA4\u9009\u7B2C 1 \u9879\uFF1B\u4F1A\u8BDD\u4E2D\u968F\u65F6\u53EF\u7528 /model \u6216 /hy \u4E00\u952E\u5207\u6362\u3002");
+  dim(io, "\u76F4\u63A5\u56DE\u8F66\u9ED8\u8BA4\u9009\u7B2C 1 \u9879\uFF1B\u4F1A\u8BDD\u4E2D\u968F\u65F6\u53EF\u7528 /model\u3001/local \u6216 /hy \u4E00\u952E\u5207\u6362\u3002");
   const OTHER_VALUE = "__other__";
   let picked;
   try {
@@ -3315,9 +3943,9 @@ async function promptQuickLaunch(io, candidates, options = {}) {
           value: item.provider.id
         })),
         {
-          name: "\u2699 \u5176\u4ED6\u5185\u7F6E / \u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9\u4F9B\u5E94\u5546\u2026",
+          name: "\u2699 \u5176\u4ED6\u672C\u5730\u5185\u6838 / \u4E91\u7AEF / \u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9\u4F9B\u5E94\u5546\u2026",
           value: OTHER_VALUE,
-          description: "DeepSeek / OpenAI / \u7845\u57FA\u6D41\u52A8 / OpenRouter / Ollama / \u81EA\u5B9A\u4E49 Base URL"
+          description: "llama.cpp / LM Studio / Ollama / vLLM / DeepSeek / OpenAI / \u7845\u57FA\u6D41\u52A8 / \u81EA\u5B9A\u4E49 Base URL"
         }
       ]
     });
@@ -3338,14 +3966,14 @@ async function promptProviderConfig(io, options = {}) {
   const env = options.env ?? process.env;
   const sessionKeys = options.sessionKeys ?? {};
   heading(io, options.headingText ?? "fy \xB7 \u914D\u7F6E\u6A21\u578B\u4F9B\u5E94\u5546\uFF08\u9ED8\u8BA4\u63A8\u8350 NVIDIA Build\uFF09");
-  dim(io, "\u5DF2\u914D\u7F6E\u73AF\u5883\u53D8\u91CF\u6216\u514D Key \u7684\u672C\u5730\u4F9B\u5E94\u5546\u4F1A\u81EA\u52A8\u590D\u7528\uFF0C\u65E0\u9700\u91CD\u590D\u8F93\u5165\u5BC6\u94A5\u3002");
+  dim(io, "\u5DF2\u914D\u7F6E\u73AF\u5883\u53D8\u91CF\u6216\u514D Key \u7684\u672C\u5730\u63A8\u7406\u5185\u6838\u4F1A\u81EA\u52A8\u590D\u7528\uFF0C\u65E0\u9700\u91CD\u590D\u8F93\u5165\u5BC6\u94A5\u3002");
   let presetId = options.preselectedId ?? "";
   if (!presetId) {
     try {
       presetId = await select({
         message: "\u8BF7\u9009\u62E9\u6A21\u578B\u4F9B\u5E94\u5546\uFF08\u2191\u2193 \u9009\u62E9\uFF0C\u56DE\u8F66\u786E\u8BA4\uFF09",
         default: "nvidia",
-        pageSize: 10,
+        pageSize: 12,
         choices: PROVIDER_PRESETS.map((preset2) => {
           const hasExistingKey = Boolean(firstNonEmpty(sessionKeys[preset2.id], env[preset2.envKey]));
           const tag = !preset2.requiresKey ? preset2.id === "custom" ? "" : " \xB7 \u514D Key" : hasExistingKey ? ` \xB7 \u5DF2\u5C31\u7EEA\uFF08\u590D\u7528 ${preset2.envKey}\uFF09` : "";
@@ -3361,12 +3989,14 @@ async function promptProviderConfig(io, options = {}) {
     }
   }
   const preset = findProviderPreset(presetId);
-  let baseUrl = preset.baseUrl;
-  if (preset.id === "custom" || preset.id === "ollama") {
+  const envLocalUrl = preset.id === "ollama" ? normalizeOllamaEnvBaseUrl(env.OLLAMA_HOST) : preset.id === "local" ? firstNonEmpty(env.FY_LOCAL_URL) : "";
+  let baseUrl = envLocalUrl ? normalizeBaseUrl(envLocalUrl) : preset.baseUrl;
+  const needsBaseUrlPrompt = preset.id === "custom" || isLocalProviderId(preset.id) && preset.id !== "local" && preset.id !== "lmstudio";
+  if (needsBaseUrlPrompt) {
     try {
       const entered = await input({
-        message: "\u8BF7\u8F93\u5165 OpenAI \u517C\u5BB9 API \u57FA\u5730\u5740\uFF08Base URL\uFF0C\u9700\u5305\u542B /v1\uFF09",
-        default: preset.baseUrl || "https://api.example.com/v1",
+        message: "\u8BF7\u8F93\u5165 OpenAI \u517C\u5BB9 API \u57FA\u5730\u5740\uFF08Base URL\uFF0C\u76F4\u63A5\u56DE\u8F66\u4F7F\u7528\u9ED8\u8BA4\u7AEF\u53E3\uFF09",
+        default: baseUrl || "https://api.example.com/v1",
         validate: (value) => {
           try {
             normalizeBaseUrl(value);
@@ -3775,11 +4405,12 @@ var HELP_LINES = [
   "  /\u4FDD\u7559\u4EE3\u7801\u548C\u53D8\u91CF\u540D\u4E0D\u7FFB\u8BD1     \u6DFB\u52A0\u4FDD\u7559\u89C4\u5219",
   "",
   "\u7CFB\u7EDF\u547D\u4EE4\uFF1A",
-  "  /model            \u7EDF\u4E00\u9009\u6A21\u9762\u677F\uFF08\u5F53\u524D\u6A21\u578B + \u4E00\u952E\u8DE8\u6E90\u5207\u672C\u5730 HY-MT / \u4E91\u7AEF\uFF09",
-  "  /model <\u5173\u952E\u8BCD>    \u6309\u5173\u952E\u8BCD\u76F4\u63A5\u5207\u6362\u6A21\u578B\uFF08\u5982 /model qwen\u3001/model hy\uFF09",
+  "  /model            \u7EDF\u4E00\u9009\u6A21\u9762\u677F\uFF08\u5F53\u524D\u6A21\u578B + \u4E00\u952E\u8DE8\u6E90\u5207\u672C\u5730\u5185\u6838 / \u4E91\u7AEF\uFF09",
+  "  /model <\u5173\u952E\u8BCD>    \u6309\u5173\u952E\u8BCD\u76F4\u63A5\u5207\u6362\u6A21\u578B\uFF08\u5982 /model qwen\u3001/model hy\u3001/model local\uFF09",
   "  /model refresh    \u91CD\u65B0\u62C9\u53D6\u5E76\u6D4B\u8BD5\u5F53\u524D\u4F9B\u5E94\u5546\u5168\u90E8\u6A21\u578B",
   "  /model test       \u91CD\u65B0\u6D4B\u8BD5\u5F53\u524D\u6A21\u578B\u8FDE\u901A\u6027",
-  "  /hy (\u6216 /local)   \u4E00\u952E\u79D2\u5207\u672C\u5730 LM Studio / HY-MT \u79BB\u7EBF\u7FFB\u8BD1\u6A21\u578B",
+  "  /local (\u6216 /hy)   \u4E00\u952E\u81EA\u52A8\u9002\u914D\u672C\u673A\u63A8\u7406\u5185\u6838\uFF08LM Studio / llama.cpp / Ollama / vLLM \u7B49\uFF09",
+  "  /llamacpp         \u76F4\u8FDE\u672C\u5730 llama.cpp / llama-server\uFF08\u4E5F\u652F\u6301 /lmstudio /ollama /vllm /sglang\uFF09",
   "  /provider [\u540D\u79F0]  \u5207\u6362\u4F9B\u5E94\u5546\uFF08\u5982 /provider nvidia\uFF0C\u590D\u7528\u5DF2\u6709 Key \u514D\u91CD\u8F93\uFF1B/provider list \u67E5\u770B\u5217\u8868\uFF09",
   "  /preset           \u5217\u51FA\u6587\u4F53\u9884\u8BBE",
   "  /preset <\u540D\u79F0>    \u5E94\u7528\u6587\u4F53\u9884\u8BBE",
@@ -4019,7 +4650,14 @@ async function handleSlashCommand(line, ctx, signal) {
     }
     case "/hy":
     case "/hymt":
-    case "/local":
+    case "/local": {
+      if (!ctx.switchProvider) {
+        warn(ctx.io, "\u5F53\u524D\u4E0A\u4E0B\u6587\u4E0D\u652F\u6301\u4EA4\u4E92\u5207\u6362\u4F9B\u5E94\u5546\u3002");
+        return { exit: false };
+      }
+      await ctx.switchProvider("local");
+      return { exit: false };
+    }
     case "/lms":
     case "/lmstudio": {
       if (!ctx.switchProvider) {
@@ -4029,12 +4667,30 @@ async function handleSlashCommand(line, ctx, signal) {
       await ctx.switchProvider("lmstudio");
       return { exit: false };
     }
+    case "/llamacpp":
+    case "/llama":
+    case "/llama-server":
+    case "/gguf": {
+      if (!ctx.switchProvider) {
+        warn(ctx.io, "\u5F53\u524D\u4E0A\u4E0B\u6587\u4E0D\u652F\u6301\u4EA4\u4E92\u5207\u6362\u4F9B\u5E94\u5546\u3002");
+        return { exit: false };
+      }
+      await ctx.switchProvider("llamacpp");
+      return { exit: false };
+    }
     case "/nvidia":
     case "/deepseek":
     case "/openai":
     case "/siliconflow":
     case "/openrouter":
-    case "/ollama": {
+    case "/ollama":
+    case "/vllm":
+    case "/localai":
+    case "/sglang":
+    case "/jan":
+    case "/tabby":
+    case "/tabbyapi":
+    case "/xinference": {
       if (!ctx.switchProvider) {
         warn(ctx.io, "\u5F53\u524D\u4E0A\u4E0B\u6587\u4E0D\u652F\u6301\u4EA4\u4E92\u5207\u6362\u4F9B\u5E94\u5546\u3002");
         return { exit: false };
@@ -4050,7 +4706,7 @@ async function handleSlashCommand(line, ctx, signal) {
           const urlPart = preset.baseUrl ? preset.baseUrl : "\u81EA\u5B9A\u4E49 Base URL";
           info(ctx.io, `  ${preset.id.padEnd(12)} ${preset.name} \xB7 ${urlPart} \xB7 \u73AF\u5883\u53D8\u91CF ${preset.envKey}`);
         }
-        dim(ctx.io, "\u76F4\u63A5\u8F93\u5165 /provider \u6216 /provider <\u540D\u79F0>\uFF08\u5982 /provider nvidia\u3001/hy\uFF09\u53EF\u4E00\u6B65\u5207\u6362\u3002");
+        dim(ctx.io, "\u76F4\u63A5\u8F93\u5165 /provider <\u540D\u79F0>\uFF08\u5982 /provider nvidia\u3001/local\u3001/llamacpp\u3001/ollama\u3001/vllm\u3001/sglang\uFF09\u53EF\u4E00\u6B65\u5207\u6362\u3002");
         return { exit: false };
       }
       if (!ctx.switchProvider) {
@@ -4120,13 +4776,23 @@ var SLASH_COMPLETIONS = [
   "/model",
   "/model refresh",
   "/model test",
+  "/local",
   "/hy",
+  "/llamacpp",
+  "/lmstudio",
+  "/ollama",
+  "/vllm",
+  "/sglang",
   "/nvidia",
   "/deepseek",
   "/provider",
   "/provider list",
-  "/provider nvidia",
+  "/provider local",
+  "/provider llamacpp",
   "/provider lmstudio",
+  "/provider ollama",
+  "/provider vllm",
+  "/provider nvidia",
   "/lang",
   "/to",
   "/swap",
@@ -4193,7 +4859,7 @@ async function runRepl(deps) {
   const providerName = commandCtx.getProvider?.().name;
   heading(io, providerName ? `fy \xB7 AI \u7FFB\u8BD1\uFF08${providerName}\uFF09` : "fy \xB7 AI \u7FFB\u8BD1");
   info(io, `\u6A21\u578B\uFF1A${currentModel ?? "\u672A\u9009\u62E9"}${latencyText}${poolText} \xB7 \u5F53\u524D\u65B9\u5411\uFF1A${directionText}`);
-  dim(io, "\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u4E0D\u5E26 / \u76F4\u63A5\u7FFB\u8BD1\uFF0C\u52A0 / \u4E0B\u6307\u4EE4\uFF08/model \u7EDF\u4E00\u6362\u6A21\u578B\uFF0C/hy \u79D2\u5207\u672C\u5730\uFF0CTab \u8865\u5168\uFF0C/help \u5E2E\u52A9\uFF09");
+  dim(io, "\u5168\u65B0\u4F1A\u8BDD\u72B6\u6001 \xB7 \u4E0D\u5E26 / \u76F4\u63A5\u7FFB\u8BD1\uFF0C\u52A0 / \u4E0B\u6307\u4EE4\uFF08/model \u7EDF\u4E00\u6362\u6A21\u578B\uFF0C/local \u79D2\u5207\u672C\u5730\u5185\u6838\uFF0CTab \u8865\u5168\uFF0C/help \u5E2E\u52A9\uFF09");
   sessionDivider(io);
   info(io, "");
   const rl = readline.createInterface({
@@ -4452,8 +5118,9 @@ async function selectModel(deps, options = {}) {
   const quickTargets = deps.getQuickSwitchTargets?.() ?? [];
   if (query && deps.onSwitchProvider) {
     const qLower = query.toLowerCase();
+    const localAliases = /* @__PURE__ */ new Set(["hy", "hymt", "hy-mt", "lms", "local", "\u672C\u5730", "llama", "llama.cpp", "llamacpp"]);
     const matchedTarget = quickTargets.find(
-      (item) => item.provider.id === qLower || item.provider.id === "lmstudio" && ["hy", "hymt", "hy-mt", "lms", "local", "\u672C\u5730"].includes(qLower) || item.badge.toLowerCase().includes(qLower)
+      (item) => item.provider.id === qLower || isLocalProviderId(item.provider.id) && localAliases.has(qLower) || item.badge.toLowerCase().includes(qLower)
     );
     if (matchedTarget && !deps.catalog.current().some((m) => m.id.toLowerCase().includes(qLower))) {
       const switched = await deps.onSwitchProvider(matchedTarget.provider.id);
@@ -4695,7 +5362,7 @@ function parsePositiveInt(value, fallback, min, max, flag) {
 }
 function buildProgram(io) {
   const program = new Command();
-  program.name("fy").description("\u4F1A\u8BDD\u5F0F AI \u7FFB\u8BD1\u547D\u4EE4\u884C\u5DE5\u5177\uFF08\u652F\u6301\u81EA\u5B9A\u4E49\u4EFB\u610F OpenAI \u517C\u5BB9\u4F9B\u5E94\u5546\uFF09").version(VERSION, "-V, --version", "\u663E\u793A\u7248\u672C\u53F7").argument("[instruction...]", "\u9996\u6761\u6307\u4EE4\u6216\u5F85\u7FFB\u8BD1\u6587\u672C").option("-p, --print", "\u975E\u4EA4\u4E92\u6A21\u5F0F\uFF1A\u8F93\u51FA\u8BD1\u6587\u540E\u9000\u51FA\uFF0C\u9002\u5408\u811A\u672C\u4E0E\u7BA1\u9053").option("--clip", "\u4ECE\u7CFB\u7EDF\u526A\u8D34\u677F\u8BFB\u53D6\u5F85\u7FFB\u8BD1\u6587\u672C\uFF0C\u7FFB\u8BD1\u540E\u8F93\u51FA\u5E76\u5199\u56DE\u526A\u8D34\u677F").option("-t, --to <language>", "\u76EE\u6807\u8BED\u8A00\uFF08\u540D\u79F0\u6216\u4EE3\u7801\uFF0C\u5982 \u65E5\u8BED / ja\uFF09").option("-f, --from <language>", "\u6E90\u8BED\u8A00\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF0C\u53EF\u7528 auto\uFF09").option("-m, --model <id>", "\u6307\u5B9A\u6A21\u578B ID").option("--provider <name>", "\u6A21\u578B\u4F9B\u5E94\u5546\uFF1Anvidia / deepseek / openai / siliconflow / openrouter / lmstudio(hy) / ollama / custom").option("--hy", "\u4E00\u952E\u6865\u63A5\u672C\u5730 LM Studio / HY-MT \u7FFB\u8BD1\u6A21\u578B\uFF08\u81EA\u52A8\u63A2\u6D4B\u7AEF\u53E3\u3001\u62C9\u8D77\u670D\u52A1\u5E76\u52A0\u8F7D\u6A21\u578B\uFF09").option("--base-url <url>", "\u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9 API \u57FA\u5730\u5740\uFF08Base URL\uFF09").option("--api-key <key>", "\u672C\u6B21\u4F7F\u7528\u7684 API Key\uFF08\u4E0D\u843D\u76D8\uFF1B\u5EFA\u8BAE\u4F18\u5148\u901A\u8FC7\u73AF\u5883\u53D8\u91CF\u914D\u7F6E\uFF09").option("--timeout <ms>", "\u5355\u6B21\u8BF7\u6C42\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 120000\uFF09").option("--refresh-models", "\u517C\u5BB9\u9009\u9879\uFF08\u4EA4\u4E92\u542F\u52A8\u9ED8\u8BA4\u5B9E\u65F6\u62C9\u53D6\u5E76\u68C0\u6D4B\u53EF\u8FDE\u901A\u6A21\u578B\uFF09").option("--uninstall", "\u6E05\u7406\u672C\u5730\u6B8B\u7559\u7F13\u5B58\u5E76\u663E\u793A\u5B8C\u6574\u5378\u8F7D\u65B9\u6CD5").option("-i, --input <file>", "\u8F93\u5165\u6587\u4EF6\uFF08\u4E5F\u53EF\u7528 @\u6587\u4EF6\u8DEF\u5F84\uFF09").option("-o, --output <file>", "\u8F93\u51FA\u6587\u4EF6\uFF08\u9ED8\u8BA4\u53E6\u5B58\u4E3A <\u539F\u540D>.<\u76EE\u6807\u8BED\u8A00><\u6269\u5C55\u540D>\uFF09").option("--glossary <file>", "\u672F\u8BED\u8868 JSON \u6587\u4EF6").option("--preset <name>", "\u6587\u4F53\u9884\u8BBE\uFF1Aformal / casual / literal / natural / concise \u6216\u81EA\u5B9A\u4E49\u9884\u8BBE").option("--concurrency <n>", "\u6587\u4EF6\u7FFB\u8BD1\u5E76\u53D1\u6570\uFF0C1\u20138\uFF08\u9ED8\u8BA4 3\uFF09").option("--chunk-chars <n>", "\u957F\u6587\u672C\u5206\u7247\u5B57\u7B26\u9884\u7B97\uFF08\u9ED8\u8BA4 4000\uFF09").option("--resume", "\u4ECE\u8F93\u51FA\u6587\u4EF6\u65C1\u7684\u68C0\u67E5\u70B9\u65AD\u70B9\u7EED\u8DD1").option("--review", "\u7FFB\u8BD1\u5B8C\u6210\u540E\u8FDB\u884C\u53EF\u9009\u4E8C\u6B21\u5BA1\u6821").option("--bilingual", "\u6587\u4EF6\u6A21\u5F0F\u8F93\u51FA\u53CC\u8BED\u5BF9\u7167 Markdown\uFF08\u539F\u6587\u5F15\u7528\u5757 + \u8BD1\u6587\u4EA4\u66FF\uFF09").option("--report <file>", "\u5C06\u8D28\u91CF\u62A5\u544A\u5199\u5165 JSON \u6587\u4EF6").option("--overwrite", "\u660E\u786E\u786E\u8BA4\u8986\u76D6\u5DF2\u5B58\u5728\u7684\u8F93\u51FA\u6587\u4EF6").helpOption("-h, --help", "\u663E\u793A\u5E2E\u52A9").allowExcessArguments(false).exitOverride();
+  program.name("fy").description("\u4F1A\u8BDD\u5F0F AI \u7FFB\u8BD1\u547D\u4EE4\u884C\u5DE5\u5177\uFF08\u652F\u6301\u81EA\u5B9A\u4E49\u4EFB\u610F OpenAI \u517C\u5BB9\u4F9B\u5E94\u5546\uFF09").version(VERSION, "-V, --version", "\u663E\u793A\u7248\u672C\u53F7").argument("[instruction...]", "\u9996\u6761\u6307\u4EE4\u6216\u5F85\u7FFB\u8BD1\u6587\u672C").option("-p, --print", "\u975E\u4EA4\u4E92\u6A21\u5F0F\uFF1A\u8F93\u51FA\u8BD1\u6587\u540E\u9000\u51FA\uFF0C\u9002\u5408\u811A\u672C\u4E0E\u7BA1\u9053").option("--clip", "\u4ECE\u7CFB\u7EDF\u526A\u8D34\u677F\u8BFB\u53D6\u5F85\u7FFB\u8BD1\u6587\u672C\uFF0C\u7FFB\u8BD1\u540E\u8F93\u51FA\u5E76\u5199\u56DE\u526A\u8D34\u677F").option("-t, --to <language>", "\u76EE\u6807\u8BED\u8A00\uFF08\u540D\u79F0\u6216\u4EE3\u7801\uFF0C\u5982 \u65E5\u8BED / ja\uFF09").option("-f, --from <language>", "\u6E90\u8BED\u8A00\uFF08\u9ED8\u8BA4\u81EA\u52A8\u8BC6\u522B\uFF0C\u53EF\u7528 auto\uFF09").option("-m, --model <id>", "\u6307\u5B9A\u6A21\u578B ID").option("--provider <name>", "\u6A21\u578B\u4F9B\u5E94\u5546\uFF1Anvidia / deepseek / openai / siliconflow / openrouter / local / llamacpp / lmstudio / ollama / vllm / sglang / custom").option("--local", "\u4E00\u952E\u81EA\u52A8\u9002\u914D\u672C\u673A\u63A8\u7406\u5185\u6838\uFF08LM Studio / llama.cpp / Ollama / vLLM / SGLang \u7B49\uFF09").option("--gguf <file>", "\u76F4\u63A5\u901A\u8FC7 llama.cpp\uFF08llama-server\uFF09\u6258\u7BA1\u52A0\u8F7D\u6307\u5B9A\u672C\u5730 GGUF \u6A21\u578B\u6587\u4EF6").option("--hy", "\u4E00\u952E\u6865\u63A5\u672C\u5730 HY-MT \u7FFB\u8BD1\u6A21\u578B\uFF08\u81EA\u52A8\u9002\u914D LM Studio / llama.cpp / Ollama \u7B49\u672C\u5730\u5185\u6838\uFF09").option("--base-url <url>", "\u81EA\u5B9A\u4E49 OpenAI \u517C\u5BB9 API \u57FA\u5730\u5740\uFF08Base URL\uFF09").option("--api-key <key>", "\u672C\u6B21\u4F7F\u7528\u7684 API Key\uFF08\u4E0D\u843D\u76D8\uFF1B\u5EFA\u8BAE\u4F18\u5148\u901A\u8FC7\u73AF\u5883\u53D8\u91CF\u914D\u7F6E\uFF09").option("--timeout <ms>", "\u5355\u6B21\u8BF7\u6C42\u8D85\u65F6\u6BEB\u79D2\u6570\uFF08\u9ED8\u8BA4 120000\uFF09").option("--refresh-models", "\u517C\u5BB9\u9009\u9879\uFF08\u4EA4\u4E92\u542F\u52A8\u9ED8\u8BA4\u5B9E\u65F6\u62C9\u53D6\u5E76\u68C0\u6D4B\u53EF\u8FDE\u901A\u6A21\u578B\uFF09").option("--uninstall", "\u6E05\u7406\u672C\u5730\u6B8B\u7559\u7F13\u5B58\u5E76\u663E\u793A\u5B8C\u6574\u5378\u8F7D\u65B9\u6CD5").option("-i, --input <file>", "\u8F93\u5165\u6587\u4EF6\uFF08\u4E5F\u53EF\u7528 @\u6587\u4EF6\u8DEF\u5F84\uFF09").option("-o, --output <file>", "\u8F93\u51FA\u6587\u4EF6\uFF08\u9ED8\u8BA4\u53E6\u5B58\u4E3A <\u539F\u540D>.<\u76EE\u6807\u8BED\u8A00><\u6269\u5C55\u540D>\uFF09").option("--glossary <file>", "\u672F\u8BED\u8868 JSON \u6587\u4EF6").option("--preset <name>", "\u6587\u4F53\u9884\u8BBE\uFF1Aformal / casual / literal / natural / concise \u6216\u81EA\u5B9A\u4E49\u9884\u8BBE").option("--concurrency <n>", "\u6587\u4EF6\u7FFB\u8BD1\u5E76\u53D1\u6570\uFF0C1\u20138\uFF08\u9ED8\u8BA4 3\uFF09").option("--chunk-chars <n>", "\u957F\u6587\u672C\u5206\u7247\u5B57\u7B26\u9884\u7B97\uFF08\u9ED8\u8BA4 4000\uFF09").option("--resume", "\u4ECE\u8F93\u51FA\u6587\u4EF6\u65C1\u7684\u68C0\u67E5\u70B9\u65AD\u70B9\u7EED\u8DD1").option("--review", "\u7FFB\u8BD1\u5B8C\u6210\u540E\u8FDB\u884C\u53EF\u9009\u4E8C\u6B21\u5BA1\u6821").option("--bilingual", "\u6587\u4EF6\u6A21\u5F0F\u8F93\u51FA\u53CC\u8BED\u5BF9\u7167 Markdown\uFF08\u539F\u6587\u5F15\u7528\u5757 + \u8BD1\u6587\u4EA4\u66FF\uFF09").option("--report <file>", "\u5C06\u8D28\u91CF\u62A5\u544A\u5199\u5165 JSON \u6587\u4EF6").option("--overwrite", "\u660E\u786E\u786E\u8BA4\u8986\u76D6\u5DF2\u5B58\u5728\u7684\u8F93\u51FA\u6587\u4EF6").helpOption("-h, --help", "\u663E\u793A\u5E2E\u52A9").allowExcessArguments(false).exitOverride();
   program.configureOutput({
     writeOut: (text) => io.stdout.write(text),
     writeErr: (text) => io.stderr.write(text)
@@ -4949,6 +5616,18 @@ async function main(deps) {
     await printUninstallGuide(io, { cleanCache: true });
     return 0;
   }
+  let activeCleanup = null;
+  const releaseActiveCleanup = async () => {
+    if (!activeCleanup) return;
+    const fn = activeCleanup;
+    activeCleanup = null;
+    await fn().catch(() => {
+    });
+  };
+  const onTermSignal = () => {
+    void releaseActiveCleanup();
+  };
+  process.once("SIGTERM", onTermSignal);
   try {
     const prefs = createFreshPreferences();
     const targetOption = options.to?.trim() || deps.env.FY_TO?.trim() || void 0;
@@ -4974,7 +5653,8 @@ async function main(deps) {
     const probeTimeoutMs = deps.probeTimeoutMs ?? parseProbeTimeout(deps.env.FY_CLI_PROBE_TIMEOUT_MS, timeoutMs);
     const probeConcurrency = deps.probeConcurrency ?? parseProbeConcurrency(deps.env.FY_CLI_PROBE_CONCURRENCY);
     const startupProbeLimit = parseProbeLimit(deps.env.FY_CLI_PROBE_LIMIT);
-    const explicitProvider = options.hy ? "lmstudio" : options.provider;
+    const ggufOption = options.gguf?.trim() || deps.env.FY_GGUF_PATH?.trim() || void 0;
+    const explicitProvider = options.gguf ? "llamacpp" : options.local || options.hy ? "local" : options.provider;
     const explicitBaseUrl = Boolean(options.baseUrl?.trim() || deps.env.FY_BASE_URL?.trim() || deps.env.FY_CLI_BASE_URL?.trim());
     let activeProvider = resolveProviderConfig(
       {
@@ -4985,31 +5665,73 @@ async function main(deps) {
       deps.env
     );
     if (activeProvider?.apiKey) registerSecret(activeProvider.apiKey);
-    const bridgeProviderIfNeeded = async (provider, preferredModel, silent) => {
-      if (provider.id !== "lmstudio") return { provider, modelId: preferredModel };
-      const bridgeFn = deps.ensureLmStudioImpl ?? ensureLmStudioBridge;
-      const bridge = await bridgeFn({
-        io,
-        baseUrl: provider.baseUrl,
-        explicitBaseUrl,
-        preferredModel,
-        silent,
-        env: deps.env,
-        fetchImpl: deps.fetchImpl
-      });
+    const bridgeProviderIfNeeded = async (provider, preferredModel, silent, bridgeOpts = {}) => {
+      if (!isLocalProviderId(provider.id)) return { provider, modelId: preferredModel };
+      const ggufPath = bridgeOpts.ggufPath !== void 0 ? bridgeOpts.ggufPath : provider.id === "llamacpp" || provider.id === "local" ? ggufOption : void 0;
+      if (bridgeOpts.skipDirectPreflight && !ggufPath && provider.id !== "local" && provider.id !== "lmstudio" && preferredModel && !deps.ensureLocalBridgeImpl) {
+        return { provider, modelId: preferredModel };
+      }
+      let bridge;
+      if (deps.ensureLocalBridgeImpl) {
+        bridge = await deps.ensureLocalBridgeImpl({
+          io,
+          kernel: provider.id,
+          baseUrl: provider.baseUrl,
+          explicitBaseUrl,
+          preferredModel,
+          ggufPath,
+          preferHyMt: bridgeOpts.preferHyMt ?? true,
+          silent,
+          env: deps.env,
+          fetchImpl: deps.fetchImpl
+        });
+      } else if (deps.ensureLmStudioImpl && (provider.id === "lmstudio" || provider.id === "local")) {
+        bridge = await deps.ensureLmStudioImpl({
+          io,
+          baseUrl: provider.baseUrl,
+          explicitBaseUrl,
+          preferredModel,
+          silent,
+          env: deps.env,
+          fetchImpl: deps.fetchImpl
+        });
+      } else {
+        bridge = await ensureLocalBridge({
+          io,
+          kernel: provider.id,
+          baseUrl: provider.baseUrl,
+          explicitBaseUrl,
+          preferredModel,
+          ggufPath,
+          preferHyMt: bridgeOpts.preferHyMt ?? true,
+          silent,
+          env: deps.env,
+          fetchImpl: deps.fetchImpl
+        });
+      }
+      const nextName = bridge.kernelLabel && provider.id === "local" ? `\u672C\u5730\u63A8\u7406\uFF08${bridge.kernelLabel}\uFF09` : bridge.kernelLabel && !provider.name.includes(bridge.kernelLabel) ? `${provider.name} \xB7 ${bridge.kernelLabel}` : provider.name;
       return {
-        provider: { ...provider, baseUrl: bridge.baseUrl },
-        modelId: preferredModel ?? bridge.modelId
+        provider: {
+          ...provider,
+          name: nextName,
+          baseUrl: bridge.baseUrl
+        },
+        modelId: preferredModel ?? bridge.modelId,
+        cleanup: bridge.cleanup
       };
     };
     if (printMode) {
       if (!activeProvider) {
         throw new FyError("config", "\u672A\u914D\u7F6E API Key \u6216\u6A21\u578B\u4F9B\u5E94\u5546", {
-          hint: "\u9ED8\u8BA4\u63A8\u8350\u5148\u5230 https://build.nvidia.com \u514D\u8D39\u83B7\u53D6\u5BC6\u94A5\u5E76\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF NVIDIA_API_KEY\uFF1B\u4E5F\u53EF\u7528 --hy \u6865\u63A5\u672C\u5730 HY-MT \u6A21\u578B\uFF0C\u6216\u76F4\u63A5\u8FD0\u884C fy \u8FDB\u5165\u4EA4\u4E92\u5F15\u5BFC\u3002"
+          hint: "\u9ED8\u8BA4\u63A8\u8350\u5148\u5230 https://build.nvidia.com \u514D\u8D39\u83B7\u53D6\u5BC6\u94A5\u5E76\u8BBE\u7F6E\u73AF\u5883\u53D8\u91CF NVIDIA_API_KEY\uFF1B\u4E5F\u53EF\u7528 --local / --hy / --gguf \u6865\u63A5\u672C\u5730\u6A21\u578B\uFF0C\u6216\u76F4\u63A5\u8FD0\u884C fy \u8FDB\u5165\u4EA4\u4E92\u5F15\u5BFC\u3002"
         });
       }
-      const bridged = await bridgeProviderIfNeeded(activeProvider, explicitModel, true);
+      const bridged = await bridgeProviderIfNeeded(activeProvider, explicitModel, true, {
+        skipDirectPreflight: true,
+        preferHyMt: Boolean(options.hy) || !explicitModel
+      });
       activeProvider = bridged.provider;
+      activeCleanup = bridged.cleanup ?? null;
       if (!prefs.model && bridged.modelId) prefs.model = bridged.modelId;
       const { client } = createClientsForProvider(activeProvider, io, deps, timeoutMs, probeTimeoutMs);
       return await runPrintMode(io, deps, prefs, client, instruction, options);
@@ -5029,20 +5751,41 @@ async function main(deps) {
       }
     };
     rememberProviderKey(activeProvider);
-    const hasLocalLmStudio = deps.detectLocalLmsImpl ? deps.detectLocalLmsImpl() : !deps.fetchImpl && Boolean(findLmsExecutable(deps.env));
+    let runningLocalServers = [];
+    const installedLocalLabels = [];
+    let hasLocalRuntime = false;
+    if (deps.detectLocalServersImpl) {
+      runningLocalServers = await deps.detectLocalServersImpl();
+      if (runningLocalServers.length > 0) hasLocalRuntime = true;
+    }
+    if (deps.detectLocalLmsImpl) {
+      if (deps.detectLocalLmsImpl()) {
+        hasLocalRuntime = true;
+        installedLocalLabels.push("LM Studio");
+      }
+    } else if (!deps.fetchImpl && !deps.detectLocalServersImpl) {
+      runningLocalServers = await discoverRunningLocalServers({ env: deps.env, timeoutMs: 450 });
+      const runtimes = detectInstalledLocalRuntimes(deps.env);
+      if (runtimes.lmstudio) installedLocalLabels.push("LM Studio");
+      if (runtimes.llamacpp) installedLocalLabels.push("llama.cpp");
+      if (runtimes.ollama) installedLocalLabels.push("Ollama");
+      hasLocalRuntime = installedLocalLabels.length > 0 || runningLocalServers.length > 0;
+    }
     const hasExplicitProviderSelection = Boolean(
-      options.hy || options.provider || options.baseUrl || options.apiKey || deps.env.FY_PROVIDER || deps.env.FY_BASE_URL || deps.env.FY_CLI_BASE_URL || deps.env.FY_API_KEY
+      options.local || options.gguf || options.hy || options.provider || options.baseUrl || options.apiKey || deps.env.FY_PROVIDER || deps.env.FY_BASE_URL || deps.env.FY_CLI_BASE_URL || deps.env.FY_API_KEY
     );
     if (!hasExplicitProviderSelection) {
       const readyCandidates = discoverReadyProviders(deps.env, {
-        hasLocalLmStudio,
+        runningLocalServers,
+        installedLocalLabels,
+        hasLocalRuntime,
         sessionKeys
       });
       if (readyCandidates.length >= 2 || readyCandidates.length === 1 && !activeProvider) {
         activeProvider = await promptQuickLaunchFn(io, readyCandidates, { env: deps.env, sessionKeys });
         if (!activeProvider) {
           throw new FyError("config", "\u672A\u5B8C\u6210\u4F9B\u5E94\u5546\u914D\u7F6E", {
-            hint: "\u91CD\u65B0\u8FD0\u884C fy \u9009\u62E9\u7FFB\u8BD1\u5F15\u64CE\uFF0C\u6216\u76F4\u63A5\u7528 fy --hy \u542F\u52A8\u672C\u5730 HY-MT\u3002"
+            hint: "\u91CD\u65B0\u8FD0\u884C fy \u9009\u62E9\u7FFB\u8BD1\u5F15\u64CE\uFF0C\u6216\u76F4\u63A5\u7528 fy --local / fy --hy / fy --gguf \u542F\u52A8\u672C\u5730\u6A21\u578B\u3002"
           });
         }
         rememberProviderKey(activeProvider);
@@ -5058,8 +5801,11 @@ async function main(deps) {
       rememberProviderKey(activeProvider);
     }
     let resolvedExplicitModel = explicitModel;
-    const bridgedStartup = await bridgeProviderIfNeeded(activeProvider, resolvedExplicitModel, false);
+    const bridgedStartup = await bridgeProviderIfNeeded(activeProvider, resolvedExplicitModel, false, {
+      preferHyMt: Boolean(options.hy) || !resolvedExplicitModel
+    });
     activeProvider = bridgedStartup.provider;
+    activeCleanup = bridgedStartup.cleanup ?? null;
     if (!resolvedExplicitModel && bridgedStartup.modelId) {
       resolvedExplicitModel = bridgedStartup.modelId;
       prefs.model = bridgedStartup.modelId;
@@ -5185,16 +5931,23 @@ async function main(deps) {
       const prevRecords = await probes.all();
       let bridgedNext = nextProvider;
       let bridgedModel = null;
+      let pendingCleanup = null;
       try {
-        if (nextProvider.id === "lmstudio") {
-          const bridged = await bridgeProviderIfNeeded(nextProvider, null, false);
+        if (isLocalProviderId(nextProvider.id)) {
+          const bridged = await bridgeProviderIfNeeded(nextProvider, null, false, {
+            ggufPath: null,
+            preferHyMt: true
+          });
           bridgedNext = bridged.provider;
           bridgedModel = bridged.modelId;
+          pendingCleanup = bridged.cleanup ?? null;
         }
         currentProvider = bridgedNext;
         clients = createClientsForProvider(bridgedNext, io, deps, timeoutMs, probeTimeoutMs);
         const nextDiscovery = await runStartupProbe(bridgedModel);
         if (nextDiscovery.reachable.length === 0) {
+          await pendingCleanup?.().catch(() => {
+          });
           warn(io, `\u672A\u4ECE ${bridgedNext.name} \u68C0\u6D4B\u5230\u53EF\u8FDE\u901A\u6A21\u578B\uFF0C\u5DF2\u4FDD\u6301\u539F\u4F9B\u5E94\u5546\uFF08${prevProvider.name}\uFF09\u3002`);
           currentProvider = prevProvider;
           clients = prevClients;
@@ -5202,11 +5955,15 @@ async function main(deps) {
           await probes.replaceAll(prevRecords);
           return false;
         }
+        await releaseActiveCleanup();
+        activeCleanup = pendingCleanup;
         const fastest = nextDiscovery.reachable[0]?.model.id ?? null;
         session.prefs.model = fastest;
         success(io, `\u5DF2\u5207\u6362\u4F9B\u5E94\u5546\u4E3A ${bridgedNext.name}\uFF0C\u5F53\u524D\u6A21\u578B\uFF1A${fastest ?? "\u672A\u9009\u62E9"}`);
         return true;
       } catch (error) {
+        await pendingCleanup?.().catch(() => {
+        });
         currentProvider = prevProvider;
         clients = prevClients;
         catalog.setModels(prevModels);
@@ -5216,9 +5973,12 @@ async function main(deps) {
         return false;
       }
     };
-    selectorDeps.getQuickSwitchTargets = () => discoverReadyProviders(deps.env, { hasLocalLmStudio, sessionKeys }).filter(
-      (candidate) => candidate.provider.id !== currentProvider.id
-    );
+    selectorDeps.getQuickSwitchTargets = () => discoverReadyProviders(deps.env, {
+      runningLocalServers,
+      installedLocalLabels,
+      hasLocalRuntime,
+      sessionKeys
+    }).filter((candidate) => candidate.provider.id !== currentProvider.id);
     selectorDeps.onSwitchProvider = switchToProvider;
     const commands = {
       io,
@@ -5268,6 +6028,9 @@ async function main(deps) {
   } catch (error) {
     reportError(io, error, secrets);
     return exitCodeFor(error);
+  } finally {
+    process.removeListener("SIGTERM", onTermSignal);
+    await releaseActiveCleanup();
   }
 }
 
